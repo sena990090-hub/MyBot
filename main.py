@@ -1,0 +1,55 @@
+import asyncio, os, random
+from dotenv import load_dotenv
+from aiogram import Bot, Dispatcher, F
+from aiogram.types import Message, ChatAction
+from aiogram.enums import ParseMode
+from openai import AsyncOpenAI
+
+from db import init_db, save_msg, get_history
+from prompts import SYSTEM_PROMPT
+
+load_dotenv()
+
+client = AsyncOpenAI(
+    api_key=os.getenv("OPENAI_API_KEY"),
+    base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+)
+
+bot = Bot(os.getenv("BOT_TOKEN"))
+dp = Dispatcher()
+
+@dp.message(F.text == "/start")
+async def start(m: Message):
+    await m.answer("سلام! خوش اومدی 🌱 چطوری؟")
+
+@dp.message(F.text)
+async def chat(m: Message):
+    uid = m.from_user.id
+    await bot.send_chat_action(m.chat.id, ChatAction.TYPING)
+
+    await save_msg(uid, "user", m.text)
+    history = await get_history(uid)
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history
+
+    try:
+        resp = await client.chat.completions.create(
+            model="gpt-4o-mini",   # اگر OpenRouter داری، مثلاً "openai/gpt-4o-mini" بذار
+            messages=messages,
+            temperature=0.85,
+            max_tokens=350,
+        )
+        answer = resp.choices[0].message.content.strip()
+        await save_msg(uid, "assistant", answer)
+
+        await asyncio.sleep(random.uniform(0.8, 2.2))  # حس آدم‌مانند
+        await m.answer(answer, parse_mode=ParseMode.HTML)
+    except Exception as e:
+        print(f"Error: {e}")
+        await m.answer("یه مشکل فنی پیش اومد، دوباره امتحان کن 🙏")
+
+async def main():
+    await init_db()
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    asyncio.run(main())
