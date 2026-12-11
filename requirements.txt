@@ -2,3 +2,4 @@ aiogram
 openai
 python-dotenv
 aiosqlite
+aiohttp
