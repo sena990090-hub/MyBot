@@ -4,6 +4,7 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.types import Message, ChatAction
 from aiogram.enums import ParseMode
 from openai import AsyncOpenAI
+from aiohttp import web
 
 from db import init_db, save_msg, get_history
 from prompts import SYSTEM_PROMPT
@@ -17,6 +18,18 @@ client = AsyncOpenAI(
 
 bot = Bot(os.getenv("BOT_TOKEN"))
 dp = Dispatcher()
+
+# وب سرور کوچک برای اینکه Render رایگان راضی بشه
+async def handle(request):
+    return web.Response(text="Bot is running successfully!")
+
+async def start_web_server():
+    app = web.Application()
+    app.router.add_get('/', handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, '0.0.0.0', int(os.getenv("PORT", 8080)))
+    await site.start()
 
 @dp.message(F.text == "/start")
 async def start(m: Message):
@@ -33,7 +46,7 @@ async def chat(m: Message):
 
     try:
         resp = await client.chat.completions.create(
-            model="gpt-4o-mini",   # اگر OpenRouter داری، مثلاً "openai/gpt-4o-mini" بذار
+            model="gpt-4o-mini", 
             messages=messages,
             temperature=0.85,
             max_tokens=350,
@@ -41,7 +54,7 @@ async def chat(m: Message):
         answer = resp.choices[0].message.content.strip()
         await save_msg(uid, "assistant", answer)
 
-        await asyncio.sleep(random.uniform(0.8, 2.2))  # حس آدم‌مانند
+        await asyncio.sleep(random.uniform(0.8, 2.2))
         await m.answer(answer, parse_mode=ParseMode.HTML)
     except Exception as e:
         print(f"Error: {e}")
@@ -49,6 +62,7 @@ async def chat(m: Message):
 
 async def main():
     await init_db()
+    asyncio.create_task(start_web_server())
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
