@@ -44,7 +44,7 @@ async def chat(m: Message):
 
     try:
         resp = await client.chat.completions.create(
-            model="llama-3.3-70b-versatile",  # مدل بسیار سریع و باهوش
+            model="openai/gpt-oss-120b",  # مدل جدید و فعال Groq
             messages=messages,
             temperature=0.7,
             max_tokens=300,
