@@ -1,4 +1,4 @@
-import asyncio, os, base64, aiohttp, re
+import asyncio, os, base64, aiohttp, time
 from dotenv import load_dotenv
 from aiogram import Bot, Dispatcher, F
 from aiogram.types import Message
@@ -20,14 +20,70 @@ bot = Bot(os.getenv("BOT_TOKEN"))
 dp = Dispatcher()
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
 
+# کش برای جلوگیری از درخواست‌های تکراری (هر ۱ دقیقه آپدیت میشه)
+cache = {"usd": None, "gold": None, "btc": None, "last_update": 0}
+
 async def handle(request):
     return web.Response(text="Bot is running successfully!")
+
+# ================= توابع دریافت قیمت زنده =================
+async def get_live_prices():
+    global cache
+    if time.time() - cache["last_update"] < 60:
+        return cache["usd"], cache["gold"], cache["btc"]
+
+    usd_toman = None
+    gold_usd = None
+    btc_usd = None
+
+    async with aiohttp.ClientSession() as session:
+        # ۱. قیمت دلار (تلاش با نوبیتکس و بعد بیت‌پین)
+        try:
+            async with session.get("https://api.nobitex.ir/v2/orderbook/USDTIRT", timeout=3) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    usd_toman = float(data['lastTradePrice']) / 10
+        except:
+            pass
+        if not usd_toman:
+            try:
+                async with session.get("https://api.bitpin.ir/v1/market/ticker/?symbol=USDT_IRT", timeout=3) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        usd_toman = float(data[0]['price'])
+            except:
+                pass
+
+        # ۲. قیمت انس طلا
+        try:
+            async with session.get("https://api.gold-api.com/price/XAU", timeout=3) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    gold_usd = float(data['price'])
+        except:
+            pass
+
+        # ۳. قیمت بیت‌کوین
+        try:
+            async with session.get("https://api.coinbase.com/v2/prices/BTC-USD/spot", timeout=3) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    btc_usd = float(data['data']['amount'])
+        except:
+            pass
+
+    cache["usd"] = usd_toman
+    cache["gold"] = gold_usd
+    cache["btc"] = btc_usd
+    cache["last_update"] = time.time()
+    
+    return usd_toman, gold_usd, btc_usd
 
 # ================= دستور استارت =================
 @dp.message(F.text == "/start")
 async def start(m: Message):
     await add_user(m.from_user.id)
-    await m.answer("سلام! خوش اومدی 🌱 من دستیار باهوش سینا هستم.\nمن می‌تونم عکس ببینم، ویس گوش بدم، هوا رو بگم و قیمت‌ها رو (دلار و تومان) چک کنم! چطوری؟")
+    await m.answer("سلام! خوش اومدی 🌱 من دستیار باهوش سینا هستم.\nمن می‌تونم عکس ببینم، ویس گوش بدم، هوا رو بگم و قیمت‌های لحظه‌ای (دلار، طلا، بیت‌کوین) رو بهت بدم! چطوری؟")
 
 # ================= پنل ادمین =================
 @dp.message(F.text == "/admin")
@@ -91,125 +147,42 @@ async def handle_voice(m: Message):
         
         text = transcription.text
         await m.answer(f"🎙 **متن ویس شما:**\n{text}")
-        
         await process_text(m, text)
         
     except Exception as e:
         await m.answer(f"خطا در پردازش ویس:\n{str(e)}")
-
-# ================= توابع کمکی (هوا، قیمت، طلا، دلار) =================
-async def get_weather(city):
-    url = f"https://wttr.in/{city}?format=%C+%t+%w&lang=fa"
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url, timeout=5) as response:
-                if response.status == 200:
-                    return await response.text()
-    except Exception:
-        pass
-    return None
-
-async def get_crypto_price(symbol):
-    try:
-        async with aiohttp.ClientSession() as session:
-            url = f"https://api.coinbase.com/v2/prices/{symbol}-USD/spot"
-            async with session.get(url, timeout=5) as response:
-                if response.status == 200:
-                    data = await response.json()
-                    return float(data['data']['amount'])
-    except Exception:
-        pass
-    return None
-
-async def get_gold_price():
-    try:
-        async with aiohttp.ClientSession() as session:
-            url = "https://api.gold-api.com/price/XAU"
-            async with session.get(url, timeout=5) as response:
-                if response.status == 200:
-                    data = await response.json()
-                    return float(data['price'])
-    except Exception:
-        pass
-    return None
-
-async def get_usd_to_toman():
-    try:
-        async with aiohttp.ClientSession() as session:
-            # API نوبیتکس برای قیمت لحظه‌ای تتر (دلار)
-            url = "https://api.nobitex.ir/v2/orderbook/USDTIRT"
-            async with session.get(url, timeout=5) as response:
-                if response.status == 200:
-                    data = await response.json()
-                    # قیمت به ریال برمی‌گرده، تقسیم بر ۱۰ می‌کنیم تا تومان بشه
-                    return float(data['lastTradePrice']) / 10
-    except Exception:
-        pass
-    return None
 
 # ================= منطق پردازش متن =================
 async def process_text(m: Message, text: str):
     uid = m.from_user.id
     await bot.send_chat_action(m.chat.id, ChatAction.TYPING)
 
-    # ۱. چک کردن هواشناسی
+    # ۱. چک کردن هواشناسی (چون به API جدا نیاز داره)
     if "هوا" in text:
         words = text.replace("هوا", "").replace("چطوره", "").replace("؟", "").strip().split()
         city = words[-1] if words else "Tehran" 
-        weather = await get_weather(city)
-        if weather:
-            return await m.answer(f"🌤 **هوای {city}:**\n{weather}")
-        else:
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(f"https://wttr.in/{city}?format=%C+%t+%w&lang=fa", timeout=5) as response:
+                    if response.status == 200:
+                        weather = await response.text()
+                        return await m.answer(f"🌤 **هوای {city}:**\n{weather}")
+        except:
             return await m.answer("متاسفانه نتونستم اطلاعات هوای این شهر رو پیدا کنم.")
 
-    # ۲. چک کردن قیمت‌ها (با تبدیل به تومان)
-    if "قیمت" in text or "بیت" in text or "دلار" in text or "اتریوم" in text or "طلا" in text:
-        
-        # گرفتن نرخ دلار به تومان
-        usd_toman = await get_usd_to_toman()
-        
-        # قیمت طلا
-        if "طلا" in text:
-            price = await get_gold_price()
-            if price:
-                if "گرم" in text:
-                    gram_price = price / 31.1034768
-                    if usd_toman:
-                        toman = gram_price * usd_toman
-                        return await m.answer(f"🏆 **قیمت لحظه‌ای هر گرم طلا:**\n{gram_price:,.2f} دلار\n(معادل {toman:,.0f} تومان)")
-                    return await m.answer(f"🏆 **قیمت لحظه‌ای هر گرم طلا:**\n{gram_price:,.2f} دلار")
-                else:
-                    if usd_toman:
-                        toman = price * usd_toman
-                        return await m.answer(f"🏆 **قیمت لحظه‌ای انس طلا:**\n{price:,.2f} دلار\n(معادل {toman:,.0f} تومان)")
-                    return await m.answer(f"🏆 **قیمت لحظه‌ای انس طلا:**\n{price:,.2f} دلار")
-                
-        # قیمت بیت‌کوین
-        elif "بیت" in text:
-            price = await get_crypto_price("BTC")
-            if price:
-                if usd_toman:
-                    toman = price * usd_toman
-                    return await m.answer(f"💰 **قیمت بیت کوین:**\n{price:,.2f} دلار\n(معادل {toman:,.0f} تومان)")
-                return await m.answer(f"💰 **قیمت بیت کوین:**\n{price:,.2f} دلار")
-                
-        # قیمت اتریوم
-        elif "اتریوم" in text:
-            price = await get_crypto_price("ETH")
-            if price:
-                if usd_toman:
-                    toman = price * usd_toman
-                    return await m.answer(f"💰 **قیمت اتریوم:**\n{price:,.2f} دلار\n(معادل {toman:,.0f} تومان)")
-                return await m.answer(f"💰 **قیمت اتریوم:**\n{price:,.2f} دلار")
-                
-        # قیمت دلار
-        elif "دلار" in text or "تتر" in text:
-            if usd_toman:
-                return await m.answer(f"💵 **قیمت لحظه‌ای دلار (تتر):**\n{usd_toman:,.0f} تومان")
-            else:
-                return await m.answer("متاسفانه الان نتونستم قیمت دلار رو بگیرم.")
+    # ۲. دریافت اطلاعات زنده بازار
+    usd_toman, gold_usd, btc_usd = await get_live_prices()
+    
+    live_data_prompt = f"""
+    [اطلاعات لحظه‌ای بازار - همین الان دریافت شد]
+    - قیمت دلار (تتر): {usd_toman if usd_toman else 'نامشخص'} تومان
+    - قیمت انس طلا: {gold_usd if gold_usd else 'نامشخص'} دلار
+    - قیمت بیت‌کوین: {btc_usd if btc_usd else 'نامشخص'} دلار
+    
+    راهنما: اگر کاربر درباره قیمت طلا پرسید، قیمت انس را تقسیم بر 31.1034768 کن تا قیمت یک گرم به دست آید. سپس آن را در قیمت دلار ضرب کن تا قیمت به تومان به دست آید. هر سوالی پرسید با این اطلاعات دقیق جواب بده.
+    """
 
-    # ۳. چت عادی (با حافظه)
+    # ۳. چت عادی (با حافظه و اطلاعات زنده)
     try:
         await save_msg(uid, "user", text)
         history = await get_history(uid)
@@ -218,7 +191,11 @@ async def process_text(m: Message, text: str):
     except Exception:
         history = [{"role": "user", "content": text}]
 
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history
+    # ما اطلاعات زنده رو به عنوان یک پیام سیستم به هوش مصنوعی تزریق می‌کنیم
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": live_data_prompt}
+    ] + history
 
     try:
         resp = await client.chat.completions.create(
