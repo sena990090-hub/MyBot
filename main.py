@@ -37,7 +37,7 @@ async def get_live_prices():
     btc_usd = None
 
     async with aiohttp.ClientSession() as session:
-        # ۱. قیمت دلار (تلاش با نوبیتکس و بعد بیت‌پین)
+        # ۱. قیمت دلار
         try:
             async with session.get("https://api.nobitex.ir/v2/orderbook/USDTIRT", timeout=3) as resp:
                 if resp.status == 200:
@@ -125,6 +125,8 @@ async def handle_photo(m: Message):
             max_tokens=500,
         )
         answer = resp.choices[0].message.content.strip()
+        if not answer:
+            answer = "متاسفانه نتونستم عکس رو تحلیل کنم."
         await m.answer(answer)
     except Exception as e:
         await m.answer(f"خطا در تحلیل عکس:\n{str(e)}")
@@ -173,6 +175,7 @@ async def process_text(m: Message, text: str):
     # ۲. دریافت اطلاعات زنده بازار
     usd_toman, gold_usd, btc_usd = await get_live_prices()
     
+    # تزریق اطلاعات به صورت یک دستورالعمل واحد (جلوگیری از خطای پیام خالی)
     live_data_prompt = f"""
     [اطلاعات لحظه‌ای بازار - همین الان دریافت شد]
     - قیمت دلار (تتر): {usd_toman if usd_toman else 'نامشخص'} تومان
@@ -181,8 +184,10 @@ async def process_text(m: Message, text: str):
     
     راهنما: اگر کاربر درباره قیمت طلا پرسید، قیمت انس را تقسیم بر 31.1034768 کن تا قیمت یک گرم به دست آید. سپس آن را در قیمت دلار ضرب کن تا قیمت به تومان به دست آید. هر سوالی پرسید با این اطلاعات دقیق جواب بده.
     """
+    
+    combined_system = f"{SYSTEM_PROMPT}\n\n{live_data_prompt}"
 
-    # ۳. چت عادی (با حافظه و اطلاعات زنده)
+    # ۳. چت عادی (با حافظه)
     try:
         await save_msg(uid, "user", text)
         history = await get_history(uid)
@@ -191,11 +196,7 @@ async def process_text(m: Message, text: str):
     except Exception:
         history = [{"role": "user", "content": text}]
 
-    # ما اطلاعات زنده رو به عنوان یک پیام سیستم به هوش مصنوعی تزریق می‌کنیم
-    messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "system", "content": live_data_prompt}
-    ] + history
+    messages = [{"role": "system", "content": combined_system}] + history
 
     try:
         resp = await client.chat.completions.create(
@@ -204,12 +205,21 @@ async def process_text(m: Message, text: str):
             temperature=0.7,
             max_tokens=300,
         )
-        answer = resp.choices[0].message.content.strip()
+        answer = resp.choices[0].message.content
+        
+        # چک کردن خالی نبودن پیام
+        if not answer or not answer.strip():
+            answer = "متاسفانه الان متوجه نشدم، میشه دوباره بپرسی؟ 🙏"
+        else:
+            answer = answer.strip()
+            
         try:
             await save_msg(uid, "assistant", answer)
         except Exception:
             pass
-        await m.answer(answer, parse_mode=ParseMode.HTML)
+            
+        # ارسال بدون فرمت HTML که کرش نکنه
+        await m.answer(answer)
     except Exception as e:
         await m.answer(f"خطای هوش مصنوعی:\n{str(e)}")
 
