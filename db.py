@@ -1,10 +1,13 @@
 import os
+import certifi
 from motor.motor_asyncio import AsyncIOMotorClient
 
-# اضافه کردن تایم‌اوت ۵ ثانیه‌ای تا اگه وصل نشد، هنگ نکنه
+# اضافه کردن تنظیمات SSL برای رفع خطای رندر و مونگو
 client = AsyncIOMotorClient(
     os.getenv("MONGO_URI"),
+    tlsCAFile=certifi.where(),
     tlsAllowInvalidCertificates=True,
+    tlsAllowInvalidHostnames=True,
     serverSelectionTimeoutMS=5000 
 )
 db = client.sina_bot_db
