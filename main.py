@@ -24,14 +24,6 @@ dp = Dispatcher()
 async def handle(request):
     return web.Response(text="Bot is running successfully!")
 
-async def start_web_server():
-    app = web.Application()
-    app.router.add_get('/', handle)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, '0.0.0.0', int(os.getenv("PORT", 8080)))
-    await site.start()
-
 @dp.message(F.text == "/start")
 async def start(m: Message):
     await m.answer("سلام! خوش اومدی 🌱 من دستیار باهوش سینا هستم. چطوری؟")
@@ -41,13 +33,13 @@ async def chat(m: Message):
     uid = m.from_user.id
     await bot.send_chat_action(m.chat.id, ChatAction.TYPING)
 
-    # ۱. تلاش برای خواندن از دیتابیس (اگر خراب بود، کرش نکنه)
     try:
         await save_msg(uid, "user", m.text)
         history = await get_history(uid)
+        if not history:
+            history = [{"role": "user", "content": m.text}]
     except Exception as e:
-        print(f"Database Error: {e}")
-        # اگر دیتابیس جواب نداد، حداقل پیام فعلی کاربر رو در نظر بگیر
+        print(f"DB Error: {e}")
         history = [{"role": "user", "content": m.text}]
 
     contents = []
@@ -57,16 +49,13 @@ async def chat(m: Message):
         elif msg["role"] == "assistant":
             contents.append({"role": "model", "parts": [msg["content"]]})
 
-    # ۲. گرفتن جواب از هوش مصنوعی
     try:
         response = await model.generate_content_async(contents)
         answer = response.text.strip()
-        
-        # ۳. ذخیره جواب در دیتابیس (اگر خراب بود، کرش نکنه)
         try:
             await save_msg(uid, "assistant", answer)
         except Exception as e:
-            print(f"Database Save Error: {e}")
+            print(f"DB Save Error: {e}")
 
         await m.answer(answer, parse_mode=ParseMode.HTML)
     except Exception as e:
@@ -74,8 +63,19 @@ async def chat(m: Message):
         await m.answer(f"خطای هوش مصنوعی:\n{str(e)}") 
 
 async def main():
+    # ۱. اول وب‌سرور رو روشن می‌کنیم تا رندر ارور پورت نده
+    port = int(os.getenv("PORT", 8080))
+    app = web.Application()
+    app.router.add_get('/', handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, '0.0.0.0', port)
+    await site.start()
+    print(f"Web server started on port {port}")
+
+    # ۲. بعد ربات رو روشن می‌کنیم
     await init_db()
-    asyncio.create_task(start_web_server())
+    print("Starting Telegram bot...")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
