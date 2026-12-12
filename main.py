@@ -14,9 +14,9 @@ load_dotenv()
 # اتصال مستقیم به هوش مصنوعی گوگل
 genai.configure(api_key=os.getenv("OPENAI_API_KEY"))
 
-# تنظیم مدل جدید و فعال گوگل (gemini-2.0-flash)
+# تنظیم مدل جدید گوگل طبق توصیه خودشان
 model = genai.GenerativeModel(
-    model_name="gemini-2.0-flash",
+    model_name="gemini-3.8-flash",
     system_instruction=SYSTEM_PROMPT
 )
 
