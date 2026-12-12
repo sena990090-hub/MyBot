@@ -1,7 +1,7 @@
 import asyncio, os, base64, aiohttp, time, re
 from dotenv import load_dotenv
 from aiogram import Bot, Dispatcher, F
-from aiogram.types import Message, FSInputFile
+from aiogram.types import Message, FSInputFile, BotCommand, BotCommandScopeDefault, BotCommandScopeChat
 from aiogram.enums import ParseMode, ChatAction
 from openai import AsyncOpenAI
 from aiohttp import web
@@ -25,6 +25,25 @@ cache = {"usd": None, "gold": None, "btc": None, "last_update": 0}
 
 async def handle(request):
     return web.Response(text="Bot is running successfully!")
+
+# ================= تنظیم منوی تلگرام =================
+async def set_commands(bot: Bot):
+    # منوی پیش‌فرض برای همه کاربران (فقط استارت)
+    commands_default = [
+        BotCommand(command="start", description="شروع مجدد ربات 🌱")
+    ]
+    await bot.set_my_commands(commands=commands_default, scope=BotCommandScopeDefault())
+
+    # منوی اختصاصی برای ادمین (شامل استارت و پنل مدیریت)
+    if ADMIN_ID != 0:
+        try:
+            commands_admin = [
+                BotCommand(command="start", description="شروع مجدد ربات 🌱"),
+                BotCommand(command="admin", description="👨‍💻 پنل مدیریت")
+            ]
+            await bot.set_my_commands(commands=commands_admin, scope=BotCommandScopeChat(chat_id=ADMIN_ID))
+        except Exception as e:
+            print(f"Could not set admin menu: {e}")
 
 # ================= تابع تبدیل اعداد فارسی به انگلیسی =================
 def clean_text(text):
@@ -237,22 +256,18 @@ async def process_text(m: Message, text: str):
         try: await save_msg(uid, "assistant", answer)
         except: pass
 
-        # ۶. قابلیت ارسال ویس واقعی (اگر کاربر کلمه ویس رو بگه)
+        # ۶. قابلیت ارسال ویس واقعی
         if "ویس" in text and ("بفرست" in text or "بده" in text or "بخون" in text):
             await bot.send_chat_action(m.chat.id, ChatAction.RECORD_VOICE)
             try:
-                # ساخت فایل صوتی با gTTS
                 tts = gTTS(text=answer, lang='fa', slow=False)
                 audio_path = f"/tmp/voice_{uid}.mp3"
                 tts.save(audio_path)
-                
-                # ارسال به تلگرام
                 voice_file = FSInputFile(audio_path)
                 await m.answer_audio(voice_file, caption="🎙 این هم ویس درخواستی شما!")
-                return # دیگه متن رو دوباره نمی‌فرستیم
+                return
             except Exception as e:
-                await m.answer(f"خطا در ساخت ویس:\n{str(e)}")
-                # اگه ساخت ویس خطا داد، حداقل متن رو بفرست
+                pass # اگه خطا داد، برو متن رو بفرست
                 
         await m.answer(answer)
     except Exception as e:
@@ -273,6 +288,7 @@ async def main():
     await site.start()
 
     await init_db()
+    await set_commands(bot) # تنظیم منوی ربات
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
