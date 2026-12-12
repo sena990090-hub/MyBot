@@ -1,5 +1,4 @@
 import os
-import certifi
 from motor.motor_asyncio import AsyncIOMotorClient
 
 messages_collection = None
@@ -12,12 +11,9 @@ async def init_db():
         return
     
     try:
-        client = AsyncIOMotorClient(
-            uri,
-            tlsCAFile=certifi.where(),
-            tlsAllowInvalidCertificates=True, 
-            serverSelectionTimeoutMS=5000 
-        )
+        # دیگه نیازی به تنظیمات SSL توی کد نیست چون توی لینک گذاشتیم
+        client = AsyncIOMotorClient(uri, serverSelectionTimeoutMS=5000)
+        
         # پینگ کردن دیتابیس برای تست اتصال
         await client.admin.command('ping')
         db = client.sina_bot_db
