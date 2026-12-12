@@ -30,7 +30,7 @@ async def save_msg(user_id, role, content):
             "content": content
         })
 
-async def get_history(user_id, limit=6):  # حافظه رو به ۶ پیام کاهش دادیم تا سریع‌تر بشه
+async def get_history(user_id, limit=6):
     if messages_collection is None:
         return []
     cursor = messages_collection.find({"user_id": user_id}).sort("_id", -1).limit(limit)
