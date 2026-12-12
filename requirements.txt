@@ -4,3 +4,4 @@ python-dotenv
 aiohttp
 upstash-redis
 certifi
+gTTS
