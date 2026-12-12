@@ -12,12 +12,10 @@ try:
             tlsCAFile=certifi.where(),
             tlsAllowInvalidCertificates=True,
             tlsInsecure=True,
-            serverSelectionTimeoutMS=5000
+            serverSelectionTimeoutMS=5000 
         )
         db = client.sina_bot_db
         messages_collection = db.messages
-    else:
-        print("Warning: MONGO_URI is empty!")
 except Exception as e:
     print(f"MongoDB Config Error: {e}")
 
@@ -32,7 +30,7 @@ async def save_msg(user_id, role, content):
             "content": content
         })
 
-async def get_history(user_id, limit=12):
+async def get_history(user_id, limit=6):  # حافظه رو به ۶ پیام کاهش دادیم تا سریع‌تر بشه
     if messages_collection is None:
         return []
     cursor = messages_collection.find({"user_id": user_id}).sort("_id", -1).limit(limit)
