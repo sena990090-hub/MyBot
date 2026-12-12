@@ -1,9 +1,9 @@
-import asyncio, os, time
+import asyncio, os
 from dotenv import load_dotenv
 from aiogram import Bot, Dispatcher, F
 from aiogram.types import Message
 from aiogram.enums import ParseMode, ChatAction
-import google.generativeai as genai
+from openai import AsyncOpenAI
 from aiohttp import web
 
 from db import init_db, save_msg, get_history
@@ -11,11 +11,10 @@ from prompts import SYSTEM_PROMPT
 
 load_dotenv()
 
-genai.configure(api_key=os.getenv("OPENAI_API_KEY"))
-
-model = genai.GenerativeModel(
-    model_name="gemini-3.8-flash",
-    system_instruction=SYSTEM_PROMPT,
+# اتصال به Groq با استفاده از کتابخانه OpenAI
+client = AsyncOpenAI(
+    api_key=os.getenv("GROQ_API_KEY"),
+    base_url="https://api.groq.com/openai/v1"
 )
 
 bot = Bot(os.getenv("BOT_TOKEN"))
@@ -38,44 +37,26 @@ async def chat(m: Message):
         history = await get_history(uid)
         if not history:
             history = [{"role": "user", "content": m.text}]
-    except Exception as e:
+    except Exception:
         history = [{"role": "user", "content": m.text}]
 
-    contents = []
-    for msg in history:
-        if msg["role"] == "user":
-            contents.append({"role": "user", "parts": [msg["content"]]})
-        elif msg["role"] == "assistant":
-            contents.append({"role": "model", "parts": [msg["content"]]})
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history
 
     try:
-        # درخواست استریم از هوش مصنوعی
-        response = await model.generate_content_async(contents, stream=True)
-        
-        # ارسال یه پیام اولیه
-        bot_msg = await m.answer("⏳ در حال نوشتن...")
-        
-        full_text = ""
-        last_update_time = time.time()
-        
-        async for chunk in response:
-            full_text += chunk.text
-            # هر ۱ ثانیه متن رو آپدیت می‌کنیم تا تلگرام بلاک نشه
-            if time.time() - last_update_time > 1.0:
-                try:
-                    await bot_msg.edit_text(full_text + " ✍️")
-                    last_update_time = time.time()
-                except Exception:
-                    pass # اگه آپدیت سریع بود و تلگرام ارور داد، رد شو
-        
-        # ارسال نهایی متن کامل
-        await bot_msg.edit_text(full_text)
+        resp = await client.chat.completions.create(
+            model="llama-3.3-70b-versatile",  # مدل بسیار سریع و باهوش
+            messages=messages,
+            temperature=0.7,
+            max_tokens=300,
+        )
+        answer = resp.choices[0].message.content.strip()
         
         try:
-            await save_msg(uid, "assistant", full_text)
-        except Exception as e:
-            print(f"DB Save Error: {e}")
+            await save_msg(uid, "assistant", answer)
+        except Exception:
+            pass
 
+        await m.answer(answer, parse_mode=ParseMode.HTML)
     except Exception as e:
         print(f"AI Error: {e}")
         await m.answer(f"خطای هوش مصنوعی:\n{str(e)}") 
