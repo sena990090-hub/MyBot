@@ -3,7 +3,7 @@ from dotenv import load_dotenv
 from aiogram import Bot, Dispatcher, F
 from aiogram.types import Message
 from aiogram.enums import ParseMode, ChatAction
-from openai import AsyncOpenAI
+import google.generativeai as genai
 from aiohttp import web
 
 from db import init_db, save_msg, get_history
@@ -11,10 +11,13 @@ from prompts import SYSTEM_PROMPT
 
 load_dotenv()
 
-# اینجا آدرس گوگل رو مستقیم توی کد گذاشتم که دیگه خراب نشه
-client = AsyncOpenAI(
-    api_key=os.getenv("OPENAI_API_KEY"),
-    base_url="https://generativelanguage.googleapis.com/v1beta/openai/"
+# اتصال مستقیم به هوش مصنوعی گوگل
+genai.configure(api_key=os.getenv("OPENAI_API_KEY"))
+
+# تنظیم مدل و شخصیت ربات
+model = genai.GenerativeModel(
+    model_name="gemini-1.5-flash",
+    system_instruction=SYSTEM_PROMPT
 )
 
 bot = Bot(os.getenv("BOT_TOKEN"))
@@ -43,23 +46,26 @@ async def chat(m: Message):
 
     await save_msg(uid, "user", m.text)
     history = await get_history(uid)
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history
+    
+    # تبدیل تاریخچه چت به فرمت مخصوص گوگل
+    contents = []
+    for msg in history:
+        if msg["role"] == "user":
+            contents.append({"role": "user", "parts": [msg["content"]]})
+        elif msg["role"] == "assistant":
+            contents.append({"role": "model", "parts": [msg["content"]]})
 
     try:
-        resp = await client.chat.completions.create(
-            model="gemini-1.5-flash",  # مدل استاندارد و پرسرعت گوگل
-            messages=messages,
-            temperature=0.85,
-            max_tokens=500,
-        )
-        answer = resp.choices[0].message.content.strip()
+        # درخواست از گوگل
+        response = await model.generate_content_async(contents)
+        answer = response.text.strip()
         await save_msg(uid, "assistant", answer)
 
-        await asyncio.sleep(random.uniform(0.8, 2.2))
+        await asyncio.sleep(random.uniform(0.8, 2.2))  # حس آدم‌مانند
         await m.answer(answer, parse_mode=ParseMode.HTML)
     except Exception as e:
         print(f"Error: {e}")
-        await m.answer(f"خطای دقیق سیستم:\n{e}") 
+        await m.answer(f"خطای دقیق سیستم:\n{str(e)}") 
 
 async def main():
     await init_db()
