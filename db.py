@@ -4,9 +4,14 @@ from motor.motor_asyncio import AsyncIOMotorClient
 
 messages_collection = None
 
-try:
+async def init_db():
+    global messages_collection
     uri = os.getenv("MONGO_URI")
-    if uri:
+    if not uri:
+        print("ERROR: MONGO_URI is missing in Environment Variables!")
+        return
+    
+    try:
         client = AsyncIOMotorClient(
             uri,
             tlsCAFile=certifi.where(),
@@ -14,13 +19,13 @@ try:
             tlsInsecure=True,
             serverSelectionTimeoutMS=5000 
         )
+        # پینگ کردن دیتابیس برای تست اتصال
+        await client.admin.command('ping')
         db = client.sina_bot_db
         messages_collection = db.messages
-except Exception as e:
-    print(f"MongoDB Config Error: {e}")
-
-async def init_db():
-    pass
+        print("SUCCESS: Connected to MongoDB successfully!")
+    except Exception as e:
+        print(f"ERROR: Failed to connect to MongoDB: {e}")
 
 async def save_msg(user_id, role, content):
     if messages_collection is not None:
@@ -30,7 +35,7 @@ async def save_msg(user_id, role, content):
             "content": content
         })
 
-async def get_history(user_id, limit=6):
+async def get_history(user_id, limit=10):
     if messages_collection is None:
         return []
     cursor = messages_collection.find({"user_id": user_id}).sort("_id", -1).limit(limit)
