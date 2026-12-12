@@ -55,17 +55,17 @@ async def get_live_prices():
         except: pass
         if not usd_toman:
             try:
-                async with session.get("https://api.wallex.ir/v1/markets/USDTIRT", timeout=3) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
-                        usd_toman = float(data['result']['stats']['lastPrice'])
-            except: pass
-        if not usd_toman:
-            try:
                 async with session.get("https://api.bitpin.ir/v1/market/ticker/?symbol=USDT_IRT", timeout=3) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         usd_toman = float(data[0]['price'])
+            except: pass
+        if not usd_toman:
+            try:
+                async with session.get("https://api.wallex.ir/v1/markets/USDTIRT", timeout=3) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        usd_toman = float(data['result']['stats']['lastPrice'])
             except: pass
 
         # ۲. قیمت انس طلا
@@ -172,12 +172,14 @@ async def process_text(m: Message, text: str):
         except: pass
         return await m.answer("متاسفانه نتونستم اطلاعات هوای این شهر رو پیدا کنم.")
 
-    # ۲. محاسبات دقیق قیمت‌ها (با پشتیبانی از اعداد فارسی و کلمات)
+    # ۲. دریافت اطلاعات زنده بازار
+    usd, gold, btc = await get_live_prices()
+    
+    # ۳. محاسبات دقیق قیمت‌ها (با پشتیبانی از اعداد فارسی و کلمات)
     clean_query = clean_text(text)
-    if any(k in clean_query for k in ["قیمت", "چنده", "چقدر", "دلار", "طلا", "بیت", "تتر"]):
-        usd, gold, btc = await get_live_prices()
+    if any(k in clean_query for k in ["قیمت", "چنده", "چقدر", "دلار", "طلا", "بیت", "تتر", "تومان"]):
         
-        # بیت کوین (حتی اگر بگه ۲ تا بیت کوین)
+        # بیت کوین
         if "بیت" in clean_query and btc:
             match = re.search(r'(\d+)\s*(?:تا\s*)?(?:بیت)', clean_query)
             qty = float(match.group(1)) if match else 1.0
@@ -185,7 +187,7 @@ async def process_text(m: Message, text: str):
             if usd: msg += f"\n(معادل {btc * qty * usd:,.0f} تومان)"
             return await m.answer(msg)
             
-        # طلا (گرم یا انس)
+        # طلا
         if "طلا" in clean_query and gold:
             gram_price = gold / 31.1034768
             match = re.search(r'(\d+)\s*(?:تا\s*)?گرم', clean_query)
@@ -204,25 +206,29 @@ async def process_text(m: Message, text: str):
         if ("دلار" in clean_query or "تتر" in clean_query) and usd:
             return await m.answer(f"💵 **قیمت دلار:**\n{usd:,.0f} تومان")
 
-    # ۳. چت عادی (با حافظه)
+    # ۴. چت عادی (با حافظه) - تزریق قیمت‌ها به هوش مصنوعی برای سوالات متنی
     try:
         await save_msg(uid, "user", text)
         history = await get_history(uid)
         if not history: history = [{"role": "user", "content": text}]
     except: history = [{"role": "user", "content": text}]
 
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history
+    # قیمت‌ها رو به هوش مصنوعی میدیم تا اگه گفت "به تومان چقدر میشه" بتونه از تاریخچه حساب کنه
+    live_info = f"\n[اطلاعات لحظه‌ای: دلار={usd} تومان، انس طلا={gold} دلار، بیت‌کوین={btc} دلار]"
+    combined_system = SYSTEM_PROMPT + live_info
+
+    messages = [{"role": "system", "content": combined_system}] + history
 
     try:
         resp = await client.chat.completions.create(
-            model="llama-3.1-70b-versatile", # مدل پایدار و قوی
+            model="llama3-70b-8192", # مدل پایدار گروک
             messages=messages,
             temperature=0.7,
             max_tokens=300,
         )
         answer = resp.choices[0].message.content
         if not answer or not answer.strip():
-            answer = "متاسفانه الان متوجه نشدم، میشه دوباره بپرسی؟ 🙏"
+            answer = "متاسفانه الان متوجه نشدم، میشه دقیق‌تر بپرسی؟ 🙏"
         else:
             answer = answer.strip()
             
