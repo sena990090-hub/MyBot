@@ -1,5 +1,5 @@
 aiogram
 google-generativeai
 python-dotenv
-aiosqlite
 aiohttp
+motor
