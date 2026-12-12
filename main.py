@@ -37,7 +37,7 @@ async def admin_panel(m: Message):
     
     count = await get_users_count()
     users = await get_all_users()
-    users_list = "\n".join([str(u) for u in list(users)[:10]]) # نمایش ۱۰ کاربر اول
+    users_list = "\n".join([str(u) for u in list(users)[:10]])
     
     text = f"👨‍💻 **پنل مدیریت ربات**\n\n📊 **تعداد کل کاربران:** {count} نفر\n\n👥 **آیدی چند کاربر اخیر:**\n{users_list}\n\n... (بقیه در دیتابیس)"
     await m.answer(text)
@@ -47,18 +47,16 @@ async def admin_panel(m: Message):
 async def handle_photo(m: Message):
     await bot.send_chat_action(m.chat.id, ChatAction.TYPING)
     
-    # دانلود عکس
     file = await bot.get_file(m.photo[-1].file_id)
     file_path = f"/tmp/{m.photo[-1].file_id}.jpg"
     await bot.download_file(file.file_path, file_path)
     
-    # تبدیل به Base64
     with open(file_path, "rb") as f:
         base64_image = base64.b64encode(f.read()).decode('utf-8')
     
     try:
         resp = await client.chat.completions.create(
-            model="llama-3.2-11b-vision-preview", # مدل بینایی گروک
+            model="llama-3.2-11b-vision-preview", 
             messages=[
                 {
                     "role": "user",
@@ -80,13 +78,11 @@ async def handle_photo(m: Message):
 async def handle_voice(m: Message):
     await bot.send_chat_action(m.chat.id, ChatAction.TYPING)
     
-    # دانلود فایل صوتی
     file = await bot.get_file(m.voice.file_id)
     file_path = f"/tmp/{m.voice.file_id}.ogg"
     await bot.download_file(file.file_path, file_path)
     
     try:
-        # تبدیل ویس به متن با Whisper گروک
         with open(file_path, "rb") as f:
             transcription = await client.audio.transcriptions.create(
                 file=(file_path, f.read()),
@@ -96,7 +92,6 @@ async def handle_voice(m: Message):
         text = transcription.text
         await m.answer(f"🎙 **متن ویس شما:**\n{text}")
         
-        # حالا مثل یک پیام متنی به هوش مصنوعی میدیم
         await process_text(m, text)
         
     except Exception as e:
@@ -111,24 +106,23 @@ async def get_weather(city):
                 return await response.text()
             return None
 
-async def get_crypto_price(coin):
-    url = f"https://api.coingecko.com/api/v3/simple/price?ids={coin}&vs_currencies=usd"
+async def get_crypto_price(symbol):
+    # استفاده از API بایننس به جای CoinGecko
+    url = f"https://api.binance.com/api/v3/ticker/price?symbol={symbol}"
     async with aiohttp.ClientSession() as session:
         async with session.get(url) as response:
             if response.status == 200:
                 data = await response.json()
-                if coin in data:
-                    return data[coin]['usd']
+                return float(data['price'])
             return None
 
-# ================= منطق پردازش متن (چت، هوا، قیمت) =================
+# ================= منطق پردازش متن =================
 async def process_text(m: Message, text: str):
     uid = m.from_user.id
     await bot.send_chat_action(m.chat.id, ChatAction.TYPING)
 
     # ۱. چک کردن هواشناسی
     if "هوا" in text:
-        # استخراج اسم شهر (تقریبی)
         words = text.replace("هوا", "").replace("چطوره", "").replace("؟", "").strip().split()
         city = words[-1] if words else "Tehran" 
         weather = await get_weather(city)
@@ -138,17 +132,23 @@ async def process_text(m: Message, text: str):
             return await m.answer("متاسفانه نتونستم اطلاعات هوای این شهر رو پیدا کنم.")
 
     # ۲. چک کردن قیمت ارز دیجیتال
-    if "قیمت" in text or "بیت کوین" in text or "دلار" in text:
-        if "بیت" in text or "بیت کوین" in text:
-            price = await get_crypto_price("bitcoin")
+    if "قیمت" in text or "بیت کوین" in text or "دلار" in text or "اتریوم" in text:
+        if "بیت" in text:
+            price = await get_crypto_price("BTCUSDT")
             if price:
-                return await m.answer(f"💰 **قیمت بیت کوین:**\n{price:,} دلار")
+                return await m.answer(f"💰 **قیمت بیت کوین:**\n{price:,.2f} دلار")
+            else:
+                return await m.answer("خطا در دریافت قیمت بیت‌کوین از سرور بایننس.")
+                
         elif "اتریوم" in text:
-            price = await get_crypto_price("ethereum")
+            price = await get_crypto_price("ETHUSDT")
             if price:
-                return await m.answer(f"💰 **قیمت اتریوم:**\n{price:,} دلار")
+                return await m.answer(f"💰 **قیمت اتریوم:**\n{price:,.2f} دلار")
+            else:
+                return await m.answer("خطا در دریافت قیمت اتریوم.")
+                
         elif "دلار" in text:
-            return await m.answer("برای قیمت دلار، الان به اینترنت متصل نیستم، ولی معمولاً حدود ۶۰-۷۰ هزار تومانه! 😅") # این بخش رو میشه بعدا با API واقعی جایگزین کرد
+            return await m.answer("برای قیمت دلار به صورت لحظه‌ای، دسترسی به API معتبر ایرانی نیازه. ولی معمولاً قیمت‌ها متغیره! 😅") 
 
     # ۳. چت عادی (با حافظه)
     try:
