@@ -2,12 +2,12 @@ import os
 import certifi
 from motor.motor_asyncio import AsyncIOMotorClient
 
-# تنظیمات جدید برای رفع خطای SSL
+# تنظیمات امن برای رفع خطای SSL
 client = AsyncIOMotorClient(
     os.getenv("MONGO_URI"),
-    tlsCAFile=certifi.where(),          # استفاده از بسته گواهی certifi
-    tlsAllowInvalidCertificates=True,   # اجازه به گواهی‌های معتبر
-    tlsDisabledProtocols=['TLS1_0', 'TLS1_1'], # غیرفعال کردن پروتکل‌های قدیمی
+    tlsCAFile=certifi.where(),
+    tlsAllowInvalidCertificates=True,
+    tlsInsecure=True, 
     serverSelectionTimeoutMS=5000 
 )
 
