@@ -221,7 +221,7 @@ async def process_text(m: Message, text: str):
 
     try:
         resp = await client.chat.completions.create(
-            model="llama3-70b-8192", # مدل پایدار گروک
+            model="openai/gpt-oss-120b", # مدل جدید، پایدار و فوق سریع گروک
             messages=messages,
             temperature=0.7,
             max_tokens=300,
