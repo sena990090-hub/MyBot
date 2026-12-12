@@ -11,9 +11,10 @@ from prompts import SYSTEM_PROMPT
 
 load_dotenv()
 
+# اتصال به هوش مصنوعی گوگل (Gemini)
 client = AsyncOpenAI(
     api_key=os.getenv("OPENAI_API_KEY"),
-    base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    base_url=os.getenv("OPENAI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/")
 )
 
 bot = Bot(os.getenv("BOT_TOKEN"))
@@ -33,7 +34,7 @@ async def start_web_server():
 
 @dp.message(F.text == "/start")
 async def start(m: Message):
-    await m.answer("سلام! خوش اومدی 🌱 چطوری؟")
+    await m.answer("سلام! خوش اومدی 🌱 من دستیار باهوش سینا هستم. چطوری؟")
 
 @dp.message(F.text)
 async def chat(m: Message):
@@ -46,15 +47,15 @@ async def chat(m: Message):
 
     try:
         resp = await client.chat.completions.create(
-            model="gpt-4o-mini", 
+            model="gemini-1.5-pro",  # مدل باهوش گوگل
             messages=messages,
             temperature=0.85,
-            max_tokens=350,
+            max_tokens=500,
         )
         answer = resp.choices[0].message.content.strip()
         await save_msg(uid, "assistant", answer)
 
-        await asyncio.sleep(random.uniform(0.8, 2.2))
+        await asyncio.sleep(random.uniform(0.8, 2.2))  # حس آدم‌مانند
         await m.answer(answer, parse_mode=ParseMode.HTML)
     except Exception as e:
         print(f"Error: {e}")
@@ -62,7 +63,7 @@ async def chat(m: Message):
 
 async def main():
     await init_db()
-    asyncio.create_task(start_web_server())
+    asyncio.create_task(start_web_server()) # روشن کردن وب سرور
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
