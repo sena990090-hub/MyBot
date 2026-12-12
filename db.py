@@ -15,8 +15,7 @@ async def init_db():
         client = AsyncIOMotorClient(
             uri,
             tlsCAFile=certifi.where(),
-            tlsAllowInvalidCertificates=True,
-            tlsInsecure=True,
+            tlsAllowInvalidCertificates=True, 
             serverSelectionTimeoutMS=5000 
         )
         # پینگ کردن دیتابیس برای تست اتصال
