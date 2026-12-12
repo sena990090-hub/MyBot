@@ -6,11 +6,16 @@ from aiogram.enums import ParseMode, ChatAction
 from openai import AsyncOpenAI
 from aiohttp import web
 import edge_tts
+from pydub import AudioSegment
+import imageio_ffmpeg
 
 from db import init_db, save_msg, get_history, add_user, get_users_count, get_all_users, set_bot_name, get_bot_name
 from prompts import SYSTEM_PROMPT
 
 load_dotenv()
+
+# تنظیم مسیر ffmpeg برای تبدیل صدا
+AudioSegment.converter = imageio_ffmpeg.get_ffmpeg_exe()
 
 client = AsyncOpenAI(
     api_key=os.getenv("GROQ_API_KEY"),
@@ -41,7 +46,7 @@ async def set_commands(bot: Bot):
         except Exception as e:
             print(f"Could not set admin menu: {e}")
 
-# ================= تابع تبدیل اعداد فارسی به انگلیسی =================
+# ================= تابع تبدیل اعداد فارسی =================
 def clean_text(text):
     persian_digits = "۰۱۲۳۴۵۶۷۸۹"
     english_digits = "0123456789"
@@ -252,22 +257,27 @@ async def process_text(m: Message, text: str):
         try: await save_msg(uid, "assistant", answer)
         except: pass
 
-        # ۶. قابلیت ارسال ویس واقعی (تشخیص خودکار زن یا مرد)
-        # اگر کلمات ویس، صدا یا بخون در متن بود
+        # ۶. قابلیت ارسال ویس واقعی (به صورت دایره‌ای تلگرام)
         if any(w in text for w in ["ویس", "صدا", "بخون"]):
             await bot.send_chat_action(m.chat.id, ChatAction.RECORD_VOICE)
             try:
-                # تشخیص جنسیت صدا
-                voice_model = "fa-IR-FaridNeural" # صدای مرد (پیش‌فرض)
+                voice_model = "fa-IR-FaridNeural"
                 if any(w in text for w in ["زن", "دختر", "زنانه", "دخترونه", "مامان"]):
-                    voice_model = "fa-IR-DilaraNeural" # صدای زن
+                    voice_model = "fa-IR-DilaraNeural"
                 
+                # ساخت فایل MP3
                 communicate = edge_tts.Communicate(answer, voice_model)
-                audio_path = f"/tmp/voice_{uid}.mp3"
-                await communicate.save(audio_path)
+                mp3_path = f"/tmp/voice_{uid}.mp3"
+                await communicate.save(mp3_path)
                 
-                voice_file = FSInputFile(audio_path)
-                await m.answer_audio(voice_file, caption="🎙 این هم ویس درخواستی شما!")
+                # تبدیل به OGG Opus برای اینکه در تلگرام دایره‌ای بشه
+                ogg_path = f"/tmp/voice_{uid}.ogg"
+                audio = AudioSegment.from_file(mp3_path, format="mp3")
+                audio.export(ogg_path, format="ogg", codec="libopus")
+                
+                # ارسال به عنوان ویس (نه فایل صوتی)
+                voice_file = FSInputFile(ogg_path)
+                await m.answer_voice(voice_file, caption="🎙 این هم ویس درخواستی شما!")
                 return
             except Exception as e:
                 print(f"TTS Error: {e}")
