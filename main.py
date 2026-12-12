@@ -1,4 +1,4 @@
-import asyncio, os
+import asyncio, os, time
 from dotenv import load_dotenv
 from aiogram import Bot, Dispatcher, F
 from aiogram.types import Message
@@ -13,16 +13,9 @@ load_dotenv()
 
 genai.configure(api_key=os.getenv("OPENAI_API_KEY"))
 
-# تنظیمات مدل برای سرعت بالا
-generation_config = {
-    "temperature": 0.7,
-    "max_output_tokens": 300, # جلوگیری از جواب‌های خیلی طولانی که زمان‌بره
-}
-
 model = genai.GenerativeModel(
     model_name="gemini-3.8-flash",
     system_instruction=SYSTEM_PROMPT,
-    generation_config=generation_config
 )
 
 bot = Bot(os.getenv("BOT_TOKEN"))
@@ -46,7 +39,6 @@ async def chat(m: Message):
         if not history:
             history = [{"role": "user", "content": m.text}]
     except Exception as e:
-        print(f"DB Error: {e}")
         history = [{"role": "user", "content": m.text}]
 
     contents = []
@@ -57,21 +49,38 @@ async def chat(m: Message):
             contents.append({"role": "model", "parts": [msg["content"]]})
 
     try:
-        response = await model.generate_content_async(contents)
-        answer = response.text.strip()
+        # درخواست استریم از هوش مصنوعی
+        response = await model.generate_content_async(contents, stream=True)
+        
+        # ارسال یه پیام اولیه
+        bot_msg = await m.answer("⏳ در حال نوشتن...")
+        
+        full_text = ""
+        last_update_time = time.time()
+        
+        async for chunk in response:
+            full_text += chunk.text
+            # هر ۱ ثانیه متن رو آپدیت می‌کنیم تا تلگرام بلاک نشه
+            if time.time() - last_update_time > 1.0:
+                try:
+                    await bot_msg.edit_text(full_text + " ✍️")
+                    last_update_time = time.time()
+                except Exception:
+                    pass # اگه آپدیت سریع بود و تلگرام ارور داد، رد شو
+        
+        # ارسال نهایی متن کامل
+        await bot_msg.edit_text(full_text)
         
         try:
-            await save_msg(uid, "assistant", answer)
+            await save_msg(uid, "assistant", full_text)
         except Exception as e:
             print(f"DB Save Error: {e}")
 
-        await m.answer(answer, parse_mode=ParseMode.HTML)
     except Exception as e:
         print(f"AI Error: {e}")
         await m.answer(f"خطای هوش مصنوعی:\n{str(e)}") 
 
 async def main():
-    # ۱. اول وب‌سرور روشن میشه
     port = int(os.getenv("PORT", 8080))
     app = web.Application()
     app.router.add_get('/', handle)
@@ -80,7 +89,6 @@ async def main():
     site = web.TCPSite(runner, '0.0.0.0', port)
     await site.start()
 
-    # ۲. بعد ربات تلگرام
     await init_db()
     await dp.start_polling(bot)
 
