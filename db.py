@@ -2,14 +2,15 @@ import os
 import certifi
 from motor.motor_asyncio import AsyncIOMotorClient
 
-# اضافه کردن تنظیمات SSL برای رفع خطای رندر و مونگو
+# تنظیمات جدید برای رفع خطای SSL
 client = AsyncIOMotorClient(
     os.getenv("MONGO_URI"),
-    tlsCAFile=certifi.where(),
-    tlsAllowInvalidCertificates=True,
-    tlsAllowInvalidHostnames=True,
+    tlsCAFile=certifi.where(),          # استفاده از بسته گواهی certifi
+    tlsAllowInvalidCertificates=True,   # اجازه به گواهی‌های معتبر
+    tlsDisabledProtocols=['TLS1_0', 'TLS1_1'], # غیرفعال کردن پروتکل‌های قدیمی
     serverSelectionTimeoutMS=5000 
 )
+
 db = client.sina_bot_db
 messages_collection = db.messages
 
