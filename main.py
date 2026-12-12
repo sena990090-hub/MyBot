@@ -47,7 +47,7 @@ async def chat(m: Message):
 
     try:
         resp = await client.chat.completions.create(
-            model="gemini-1.5-pro",  # مدل باهوش گوگل
+            model="gemini-1.5-pro", 
             messages=messages,
             temperature=0.85,
             max_tokens=500,
@@ -55,15 +55,16 @@ async def chat(m: Message):
         answer = resp.choices[0].message.content.strip()
         await save_msg(uid, "assistant", answer)
 
-        await asyncio.sleep(random.uniform(0.8, 2.2))  # حس آدم‌مانند
+        await asyncio.sleep(random.uniform(0.8, 2.2))
         await m.answer(answer, parse_mode=ParseMode.HTML)
     except Exception as e:
         print(f"Error: {e}")
-        await m.answer("یه مشکل فنی پیش اومد، دوباره امتحان کن 🙏")
+        # این خط رو تغییر دادم تا ارور واقعی رو بهت نشون بده
+        await m.answer(f"خطای دقیق سیستم:\n{e}") 
 
 async def main():
     await init_db()
-    asyncio.create_task(start_web_server()) # روشن کردن وب سرور
+    asyncio.create_task(start_web_server())
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
