@@ -121,7 +121,7 @@ async def handle_photo(m: Message):
             base64_image = base64.b64encode(f.read()).decode('utf-8')
         
         resp = await client.chat.completions.create(
-            model="llama-3.2-11b-vision-preview", 
+            model="qwen/qwen3.8-27b", # مدل جدید بینایی گروک
             messages=[{"role": "user", "content": [
                 {"type": "text", "text": "این عکس رو به فارسی تحلیل کن. توش چیه؟"},
                 {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
@@ -213,7 +213,6 @@ async def process_text(m: Message, text: str):
         if not history: history = [{"role": "user", "content": text}]
     except: history = [{"role": "user", "content": text}]
 
-    # قیمت‌ها رو به هوش مصنوعی میدیم تا اگه گفت "به تومان چقدر میشه" بتونه از تاریخچه حساب کنه
     live_info = f"\n[اطلاعات لحظه‌ای: دلار={usd} تومان، انس طلا={gold} دلار، بیت‌کوین={btc} دلار]"
     combined_system = SYSTEM_PROMPT + live_info
 
@@ -221,7 +220,7 @@ async def process_text(m: Message, text: str):
 
     try:
         resp = await client.chat.completions.create(
-            model="openai/gpt-oss-120b", # مدل جدید، پایدار و فوق سریع گروک
+            model="openai/gpt-oss-120b", # مدل پایدار متنی
             messages=messages,
             temperature=0.7,
             max_tokens=300,
