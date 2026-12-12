@@ -56,7 +56,6 @@ async def chat(m: Message):
         answer = response.text.strip()
         await save_msg(uid, "assistant", answer)
 
-        # دیگه خبری از asyncio.sleep نیست تا فوری جواب بده
         await m.answer(answer, parse_mode=ParseMode.HTML)
     except Exception as e:
         print(f"Error: {e}")
