@@ -12,17 +12,28 @@ if url and token:
 async def init_db():
     pass
 
+async def add_user(user_id):
+    if redis:
+        await redis.sadd("bot_users", str(user_id))
+
+async def get_users_count():
+    if redis:
+        return await redis.scard("bot_users")
+    return 0
+
+async def get_all_users():
+    if redis:
+        return await redis.smembers("bot_users")
+    return []
+
 async def save_msg(user_id, role, content):
     if not redis: return
     key = f"chat:{user_id}"
     history_str = await redis.get(key)
     history = json.loads(history_str) if history_str else []
-    
     history.append({"role": role, "content": content})
-    
     if len(history) > 10:
         history = history[-10:]
-        
     await redis.set(key, json.dumps(history, ensure_ascii=False))
 
 async def get_history(user_id, limit=10):
