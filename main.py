@@ -106,15 +106,21 @@ async def get_weather(city):
                 return await response.text()
             return None
 
-async def get_crypto_price(symbol):
-    # استفاده از API بایننس به جای CoinGecko
-    url = f"https://api.binance.com/api/v3/ticker/price?symbol={symbol}"
+async def get_crypto_price(coin):
     async with aiohttp.ClientSession() as session:
-        async with session.get(url) as response:
-            if response.status == 200:
-                data = await response.json()
-                return float(data['price'])
-            return None
+        if coin == "BTC":
+            url = "https://api.coindesk.com/v1/bpi/currentprice.json"
+            async with session.get(url) as response:
+                if response.status == 200:
+                    data = await response.json()
+                    return float(data['bpi']['USD']['rate_float'])
+        elif coin == "ETH":
+            url = "https://api.kraken.com/0/public/Ticker?pair=ETHUSD"
+            async with session.get(url) as response:
+                if response.status == 200:
+                    data = await response.json()
+                    return float(data['result']['XETHZUSD']['c'][0])
+    return None
 
 # ================= منطق پردازش متن =================
 async def process_text(m: Message, text: str):
@@ -134,14 +140,14 @@ async def process_text(m: Message, text: str):
     # ۲. چک کردن قیمت ارز دیجیتال
     if "قیمت" in text or "بیت کوین" in text or "دلار" in text or "اتریوم" in text:
         if "بیت" in text:
-            price = await get_crypto_price("BTCUSDT")
+            price = await get_crypto_price("BTC")
             if price:
                 return await m.answer(f"💰 **قیمت بیت کوین:**\n{price:,.2f} دلار")
             else:
-                return await m.answer("خطا در دریافت قیمت بیت‌کوین از سرور بایننس.")
+                return await m.answer("خطا در دریافت قیمت بیت‌کوین.")
                 
         elif "اتریوم" in text:
-            price = await get_crypto_price("ETHUSDT")
+            price = await get_crypto_price("ETH")
             if price:
                 return await m.answer(f"💰 **قیمت اتریوم:**\n{price:,.2f} دلار")
             else:
