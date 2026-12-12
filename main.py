@@ -6,7 +6,7 @@ from aiogram.enums import ParseMode, ChatAction
 from openai import AsyncOpenAI
 from aiohttp import web
 
-from db import init_db, save_msg, get_history, add_user, get_users_count, get_all_users
+from db import init_db, save_msg, get_history, add_user, get_users_count, get_all_users, set_bot_name, get_bot_name
 from prompts import SYSTEM_PROMPT
 
 load_dotenv()
@@ -31,7 +31,6 @@ def clean_text(text):
     english_digits = "0123456789"
     trans_table = str.maketrans(persian_digits, english_digits)
     text = text.translate(trans_table)
-    
     words = {"یک": "1", "دو": "2", "سه": "3", "چهار": "4", "پنج": "5", "شش": "6", "هفت": "7", "هشت": "8", "نه": "9", "ده": "10"}
     for word, digit in words.items():
         text = text.replace(word, digit)
@@ -46,7 +45,6 @@ async def get_live_prices():
     usd_toman, gold_usd, btc_usd = None, None, None
 
     async with aiohttp.ClientSession() as session:
-        # ۱. قیمت دلار (سه بار تلاش با APIهای مختلف)
         try:
             async with session.get("https://api.nobitex.ir/v2/orderbook/USDTIRT", timeout=3) as resp:
                 if resp.status == 200:
@@ -68,7 +66,6 @@ async def get_live_prices():
                         usd_toman = float(data['result']['stats']['lastPrice'])
             except: pass
 
-        # ۲. قیمت انس طلا
         try:
             async with session.get("https://api.gold-api.com/price/XAU", timeout=3) as resp:
                 if resp.status == 200:
@@ -76,7 +73,6 @@ async def get_live_prices():
                     gold_usd = float(data['price'])
         except: pass
 
-        # ۳. قیمت بیت‌کوین
         try:
             async with session.get("https://api.coinbase.com/v2/prices/BTC-USD/spot", timeout=3) as resp:
                 if resp.status == 200:
@@ -93,7 +89,9 @@ async def get_live_prices():
 @dp.message(F.text == "/start")
 async def start(m: Message):
     await add_user(m.from_user.id)
-    await m.answer("سلام! خوش اومدی 🌱 من دستیار باهوش سینا هستم.\nمن می‌تونم عکس ببینم، ویس گوش بدم، هوا رو بگم و قیمت‌های لحظه‌ای رو بهت بدم! چطوری؟")
+    name = await get_bot_name(m.from_user.id)
+    bot_name = name if name else "دستیار باهوش سینا"
+    await m.answer(f"سلام! خوش اومدی 🌱 من {bot_name} هستم.\nمن می‌تونم عکس ببینم، ویس گوش بدم، هوا رو بگم و قیمت‌های لحظه‌ای رو بهت بدم! چطوری؟")
 
 # ================= پنل ادمین =================
 @dp.message(F.text == "/admin")
@@ -121,7 +119,7 @@ async def handle_photo(m: Message):
             base64_image = base64.b64encode(f.read()).decode('utf-8')
         
         resp = await client.chat.completions.create(
-            model="qwen/qwen3.8-27b", # مدل جدید بینایی گروک
+            model="qwen/qwen3.8-27b", 
             messages=[{"role": "user", "content": [
                 {"type": "text", "text": "این عکس رو به فارسی تحلیل کن. توش چیه؟"},
                 {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
@@ -175,19 +173,15 @@ async def process_text(m: Message, text: str):
     # ۲. دریافت اطلاعات زنده بازار
     usd, gold, btc = await get_live_prices()
     
-    # ۳. محاسبات دقیق قیمت‌ها (با پشتیبانی از اعداد فارسی و کلمات)
+    # ۳. محاسبات دقیق قیمت‌ها
     clean_query = clean_text(text)
     if any(k in clean_query for k in ["قیمت", "چنده", "چقدر", "دلار", "طلا", "بیت", "تتر", "تومان"]):
-        
-        # بیت کوین
         if "بیت" in clean_query and btc:
             match = re.search(r'(\d+)\s*(?:تا\s*)?(?:بیت)', clean_query)
             qty = float(match.group(1)) if match else 1.0
             msg = f"💰 **قیمت {qty:g} بیت کوین:**\n{btc * qty:,.2f} دلار"
             if usd: msg += f"\n(معادل {btc * qty * usd:,.0f} تومان)"
             return await m.answer(msg)
-            
-        # طلا
         if "طلا" in clean_query and gold:
             gram_price = gold / 31.1034768
             match = re.search(r'(\d+)\s*(?:تا\s*)?گرم', clean_query)
@@ -201,26 +195,28 @@ async def process_text(m: Message, text: str):
                 msg = f"🏆 **قیمت انس طلا:**\n{gold:,.2f} دلار"
                 if usd: msg += f"\n(معادل {gold * usd:,.0f} تومان)"
                 return await m.answer(msg)
-                
-        # دلار
         if ("دلار" in clean_query or "تتر" in clean_query) and usd:
             return await m.answer(f"💵 **قیمت دلار:**\n{usd:,.0f} تومان")
 
-    # ۴. چت عادی (با حافظه) - تزریق قیمت‌ها به هوش مصنوعی برای سوالات متنی
+    # ۴. چت عادی (با حافظه و هویت اختصاصی)
     try:
         await save_msg(uid, "user", text)
         history = await get_history(uid)
         if not history: history = [{"role": "user", "content": text}]
     except: history = [{"role": "user", "content": text}]
 
+    # چک کردن اینکه کاربر اسم خاصی برای ربات گذاشته یا نه
+    custom_name = await get_bot_name(uid)
+    name_instruction = f"\n[نام فعلی تو برای این کاربر {custom_name} است. خودت را با این نام معرفی کن.]" if custom_name else ""
+
     live_info = f"\n[اطلاعات لحظه‌ای: دلار={usd} تومان، انس طلا={gold} دلار، بیت‌کوین={btc} دلار]"
-    combined_system = SYSTEM_PROMPT + live_info
+    combined_system = SYSTEM_PROMPT + name_instruction + live_info
 
     messages = [{"role": "system", "content": combined_system}] + history
 
     try:
         resp = await client.chat.completions.create(
-            model="openai/gpt-oss-120b", # مدل پایدار متنی
+            model="openai/gpt-oss-120b", 
             messages=messages,
             temperature=0.7,
             max_tokens=300,
@@ -231,6 +227,14 @@ async def process_text(m: Message, text: str):
         else:
             answer = answer.strip()
             
+        # ۵. بررسی ترفند تغییر نام (اگر هوش مصنوعی تگ SET_NAME رو فرستاده باشه)
+        name_match = re.search(r'\[SET_NAME:\s*(.*?)\]', answer)
+        if name_match:
+            new_name = name_match.group(1).strip()
+            await set_bot_name(uid, new_name)
+            # حذف تگ از متنی که به کاربر نمایش داده میشه
+            answer = re.sub(r'\[SET_NAME:.*?\]', '', answer).strip()
+
         try: await save_msg(uid, "assistant", answer)
         except: pass
         await m.answer(answer)
