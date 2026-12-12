@@ -233,7 +233,7 @@ async def process_text(m: Message, text: str):
 
     try:
         resp = await client.chat.completions.create(
-            model="mixtral-8x7b-32768", # مدل پایدار و ضدگلوله Mixtral
+            model="openai/gpt-oss-120b", # مدل طلایی که قبلا جواب داده بود
             messages=messages,
             temperature=0.7,
             max_tokens=300,
