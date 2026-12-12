@@ -1,4 +1,4 @@
-import asyncio, os, base64, aiohttp, time
+import asyncio, os, base64, aiohttp, time, re
 from dotenv import load_dotenv
 from aiogram import Bot, Dispatcher, F
 from aiogram.types import Message
@@ -20,7 +20,6 @@ bot = Bot(os.getenv("BOT_TOKEN"))
 dp = Dispatcher()
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
 
-# کش برای جلوگیری از درخواست‌های تکراری (هر ۱ دقیقه آپدیت میشه)
 cache = {"usd": None, "gold": None, "btc": None, "last_update": 0}
 
 async def handle(request):
@@ -32,49 +31,38 @@ async def get_live_prices():
     if time.time() - cache["last_update"] < 60:
         return cache["usd"], cache["gold"], cache["btc"]
 
-    usd_toman = None
-    gold_usd = None
-    btc_usd = None
+    usd_toman, gold_usd, btc_usd = None, None, None
 
     async with aiohttp.ClientSession() as session:
-        # ۱. قیمت دلار
         try:
             async with session.get("https://api.nobitex.ir/v2/orderbook/USDTIRT", timeout=3) as resp:
                 if resp.status == 200:
                     data = await resp.json()
                     usd_toman = float(data['lastTradePrice']) / 10
-        except:
-            pass
+        except: pass
         if not usd_toman:
             try:
                 async with session.get("https://api.bitpin.ir/v1/market/ticker/?symbol=USDT_IRT", timeout=3) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         usd_toman = float(data[0]['price'])
-            except:
-                pass
+            except: pass
 
-        # ۲. قیمت انس طلا
         try:
             async with session.get("https://api.gold-api.com/price/XAU", timeout=3) as resp:
                 if resp.status == 200:
                     data = await resp.json()
                     gold_usd = float(data['price'])
-        except:
-            pass
+        except: pass
 
-        # ۳. قیمت بیت‌کوین
         try:
             async with session.get("https://api.coinbase.com/v2/prices/BTC-USD/spot", timeout=3) as resp:
                 if resp.status == 200:
                     data = await resp.json()
                     btc_usd = float(data['data']['amount'])
-        except:
-            pass
+        except: pass
 
-    cache["usd"] = usd_toman
-    cache["gold"] = gold_usd
-    cache["btc"] = btc_usd
+    cache["usd"], cache["gold"], cache["btc"] = usd_toman, gold_usd, btc_usd
     cache["last_update"] = time.time()
     
     return usd_toman, gold_usd, btc_usd
@@ -83,7 +71,7 @@ async def get_live_prices():
 @dp.message(F.text == "/start")
 async def start(m: Message):
     await add_user(m.from_user.id)
-    await m.answer("سلام! خوش اومدی 🌱 من دستیار باهوش سینا هستم.\nمن می‌تونم عکس ببینم، ویس گوش بدم، هوا رو بگم و قیمت‌های لحظه‌ای (دلار، طلا، بیت‌کوین) رو بهت بدم! چطوری؟")
+    await m.answer("سلام! خوش اومدی 🌱 من دستیار باهوش سینا هستم.\nمن می‌تونم عکس ببینم، ویس گوش بدم، هوا رو بگم و قیمت‌های لحظه‌ای رو بهت بدم! چطوری؟")
 
 # ================= پنل ادمین =================
 @dp.message(F.text == "/admin")
@@ -102,32 +90,24 @@ async def admin_panel(m: Message):
 @dp.message(F.photo)
 async def handle_photo(m: Message):
     await bot.send_chat_action(m.chat.id, ChatAction.TYPING)
-    
-    file = await bot.get_file(m.photo[-1].file_id)
-    file_path = f"/tmp/{m.photo[-1].file_id}.jpg"
-    await bot.download_file(file.file_path, file_path)
-    
-    with open(file_path, "rb") as f:
-        base64_image = base64.b64encode(f.read()).decode('utf-8')
-    
     try:
+        file = await bot.get_file(m.photo[-1].file_id)
+        file_path = f"/tmp/{m.photo[-1].file_id}.jpg"
+        await bot.download_file(file.file_path, file_path)
+        
+        with open(file_path, "rb") as f:
+            base64_image = base64.b64encode(f.read()).decode('utf-8')
+        
         resp = await client.chat.completions.create(
             model="llama-3.2-11b-vision-preview", 
-            messages=[
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": "این عکس رو به فارسی خیلی دقیق و کامل تحلیل کن. توش چیه؟"},
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
-                    ]
-                }
-            ],
+            messages=[{"role": "user", "content": [
+                {"type": "text", "text": "این عکس رو به فارسی تحلیل کن. توش چیه؟"},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
+            ]}],
             max_tokens=500,
         )
         answer = resp.choices[0].message.content.strip()
-        if not answer:
-            answer = "متاسفانه نتونستم عکس رو تحلیل کنم."
-        await m.answer(answer)
+        await m.answer(answer if answer else "متاسفانه نتونستم عکس رو تحلیل کنم.")
     except Exception as e:
         await m.answer(f"خطا در تحلیل عکس:\n{str(e)}")
 
@@ -135,12 +115,11 @@ async def handle_photo(m: Message):
 @dp.message(F.voice)
 async def handle_voice(m: Message):
     await bot.send_chat_action(m.chat.id, ChatAction.TYPING)
-    
-    file = await bot.get_file(m.voice.file_id)
-    file_path = f"/tmp/{m.voice.file_id}.ogg"
-    await bot.download_file(file.file_path, file_path)
-    
     try:
+        file = await bot.get_file(m.voice.file_id)
+        file_path = f"/tmp/{m.voice.file_id}.ogg"
+        await bot.download_file(file.file_path, file_path)
+        
         with open(file_path, "rb") as f:
             transcription = await client.audio.transcriptions.create(
                 file=(file_path, f.read()),
@@ -150,7 +129,6 @@ async def handle_voice(m: Message):
         text = transcription.text
         await m.answer(f"🎙 **متن ویس شما:**\n{text}")
         await process_text(m, text)
-        
     except Exception as e:
         await m.answer(f"خطا در پردازش ویس:\n{str(e)}")
 
@@ -159,7 +137,7 @@ async def process_text(m: Message, text: str):
     uid = m.from_user.id
     await bot.send_chat_action(m.chat.id, ChatAction.TYPING)
 
-    # ۱. چک کردن هواشناسی (چون به API جدا نیاز داره)
+    # ۱. چک کردن هواشناسی
     if "هوا" in text:
         words = text.replace("هوا", "").replace("چطوره", "").replace("؟", "").strip().split()
         city = words[-1] if words else "Tehran" 
@@ -169,61 +147,64 @@ async def process_text(m: Message, text: str):
                     if response.status == 200:
                         weather = await response.text()
                         return await m.answer(f"🌤 **هوای {city}:**\n{weather}")
-        except:
-            return await m.answer("متاسفانه نتونستم اطلاعات هوای این شهر رو پیدا کنم.")
+        except: pass
+        return await m.answer("متاسفانه نتونستم اطلاعات هوای این شهر رو پیدا کنم.")
 
-    # ۲. دریافت اطلاعات زنده بازار
-    usd_toman, gold_usd, btc_usd = await get_live_prices()
-    
-    # تزریق اطلاعات به صورت یک دستورالعمل واحد (جلوگیری از خطای پیام خالی)
-    live_data_prompt = f"""
-    [اطلاعات لحظه‌ای بازار - همین الان دریافت شد]
-    - قیمت دلار (تتر): {usd_toman if usd_toman else 'نامشخص'} تومان
-    - قیمت انس طلا: {gold_usd if gold_usd else 'نامشخص'} دلار
-    - قیمت بیت‌کوین: {btc_usd if btc_usd else 'نامشخص'} دلار
-    
-    راهنما: اگر کاربر درباره قیمت طلا پرسید، قیمت انس را تقسیم بر 31.1034768 کن تا قیمت یک گرم به دست آید. سپس آن را در قیمت دلار ضرب کن تا قیمت به تومان به دست آید. هر سوالی پرسید با این اطلاعات دقیق جواب بده.
-    """
-    
-    combined_system = f"{SYSTEM_PROMPT}\n\n{live_data_prompt}"
+    # ۲. محاسبات دقیق قیمت‌ها (کاملاً با پایتون، بدون دخالت هوش مصنوعی)
+    if any(k in text for k in ["قیمت", "چنده", "چقدر", "دلار", "طلا", "بیت", "تتر"]):
+        usd, gold, btc = await get_live_prices()
+        
+        if "بیت" in text and btc:
+            msg = f"💰 **قیمت بیت کوین:**\n{btc:,.2f} دلار"
+            if usd: msg += f"\n(معادل {btc * usd:,.0f} تومان)"
+            return await m.answer(msg)
+            
+        if "طلا" in text and gold:
+            gram_price = gold / 31.1034768
+            # چک کردن اینکه کاربر چند گرم خواسته (مثلا ۵ گرم)
+            match = re.search(r'(\d+)\s*گرم', text)
+            if match or "گرم" in text:
+                grams = float(match.group(1)) if match else 1.0
+                total_usd = gram_price * grams
+                msg = f"🏆 **قیمت {grams:g} گرم طلا:**\n{total_usd:,.2f} دلار"
+                if usd: msg += f"\n(معادل {total_usd * usd:,.0f} تومان)"
+                return await m.answer(msg)
+            else:
+                msg = f"🏆 **قیمت انس طلا:**\n{gold:,.2f} دلار"
+                if usd: msg += f"\n(معادل {gold * usd:,.0f} تومان)"
+                return await m.answer(msg)
+                
+        if ("دلار" in text or "تتر" in text) and usd:
+            return await m.answer(f"💵 **قیمت دلار:**\n{usd:,.0f} تومان")
 
-    # ۳. چت عادی (با حافظه)
+    # ۳. چت عادی (با حافظه) - با مدل پایدار جدید
     try:
         await save_msg(uid, "user", text)
         history = await get_history(uid)
-        if not history:
-            history = [{"role": "user", "content": text}]
-    except Exception:
-        history = [{"role": "user", "content": text}]
+        if not history: history = [{"role": "user", "content": text}]
+    except: history = [{"role": "user", "content": text}]
 
-    messages = [{"role": "system", "content": combined_system}] + history
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history
 
     try:
         resp = await client.chat.completions.create(
-            model="openai/gpt-oss-120b", 
+            model="llama-3.1-70b-versatile", # مدل پایدار و جدید
             messages=messages,
             temperature=0.7,
             max_tokens=300,
         )
         answer = resp.choices[0].message.content
-        
-        # چک کردن خالی نبودن پیام
         if not answer or not answer.strip():
             answer = "متاسفانه الان متوجه نشدم، میشه دوباره بپرسی؟ 🙏"
         else:
             answer = answer.strip()
             
-        try:
-            await save_msg(uid, "assistant", answer)
-        except Exception:
-            pass
-            
-        # ارسال بدون فرمت HTML که کرش نکنه
+        try: await save_msg(uid, "assistant", answer)
+        except: pass
         await m.answer(answer)
     except Exception as e:
         await m.answer(f"خطای هوش مصنوعی:\n{str(e)}")
 
-# ================= دریافت پیام متنی =================
 @dp.message(F.text)
 async def handle_text(m: Message):
     await process_text(m, m.text)
