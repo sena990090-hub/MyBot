@@ -41,9 +41,15 @@ async def chat(m: Message):
     uid = m.from_user.id
     await bot.send_chat_action(m.chat.id, ChatAction.TYPING)
 
-    await save_msg(uid, "user", m.text)
-    history = await get_history(uid)
-    
+    # ۱. تلاش برای خواندن از دیتابیس (اگر خراب بود، کرش نکنه)
+    try:
+        await save_msg(uid, "user", m.text)
+        history = await get_history(uid)
+    except Exception as e:
+        print(f"Database Error: {e}")
+        # اگر دیتابیس جواب نداد، حداقل پیام فعلی کاربر رو در نظر بگیر
+        history = [{"role": "user", "content": m.text}]
+
     contents = []
     for msg in history:
         if msg["role"] == "user":
@@ -51,15 +57,21 @@ async def chat(m: Message):
         elif msg["role"] == "assistant":
             contents.append({"role": "model", "parts": [msg["content"]]})
 
+    # ۲. گرفتن جواب از هوش مصنوعی
     try:
         response = await model.generate_content_async(contents)
         answer = response.text.strip()
-        await save_msg(uid, "assistant", answer)
+        
+        # ۳. ذخیره جواب در دیتابیس (اگر خراب بود، کرش نکنه)
+        try:
+            await save_msg(uid, "assistant", answer)
+        except Exception as e:
+            print(f"Database Save Error: {e}")
 
         await m.answer(answer, parse_mode=ParseMode.HTML)
     except Exception as e:
-        print(f"Error: {e}")
-        await m.answer(f"خطای دقیق سیستم:\n{str(e)}") 
+        print(f"AI Error: {e}")
+        await m.answer(f"خطای هوش مصنوعی:\n{str(e)}") 
 
 async def main():
     await init_db()
