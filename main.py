@@ -29,18 +29,15 @@ ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
 
 cache = {"usd": None, "gold": None, "btc": None, "last_update": 0}
 
-# ================= وضعیت‌های ادمین =================
 class AdminStates(StatesGroup):
     waiting_for_broadcast = State()
 
 async def handle(request):
     return web.Response(text="Bot is running successfully!")
 
-# ================= تنظیم منوی تلگرام =================
 async def set_commands(bot: Bot):
     commands_default = [BotCommand(command="start", description="شروع مجدد ربات 🌱")]
     await bot.set_my_commands(commands=commands_default, scope=BotCommandScopeDefault())
-
     if ADMIN_ID != 0:
         try:
             commands_admin = [
@@ -51,7 +48,6 @@ async def set_commands(bot: Bot):
         except Exception as e:
             print(f"Could not set admin menu: {e}")
 
-# ================= تبدیل اعداد فارسی =================
 def clean_text(text):
     persian_digits = "۰۱۲۳۴۵۶۷۸۹"
     english_digits = "0123456789"
@@ -61,7 +57,6 @@ def clean_text(text):
         text = text.replace(word, digit)
     return text
 
-# ================= توابع بازار =================
 async def get_live_prices():
     global cache
     if time.time() - cache["last_update"] < 60:
@@ -93,7 +88,6 @@ async def get_live_prices():
     cache.update({"usd": usd, "gold": gold, "btc": btc, "last_update": time.time()})
     return usd, gold, btc
 
-# ================= دستورات پایه =================
 @dp.message(F.text == "/start")
 async def start(m: Message):
     await add_user(m.from_user.id)
@@ -105,10 +99,8 @@ async def start(m: Message):
 async def admin_panel(m: Message):
     if m.from_user.id != ADMIN_ID:
         return await m.answer("⛔️ شما دسترسی به پنل ادمین ندارید.")
-    
     status = await redis.get("bot_status") or "active"
     status_text = "🟢 روشن (فعال)" if status == "active" else "🔴 خاموش (تعمیرات)"
-    
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📢 ارسال پیام همگانی", callback_data="admin_broadcast")],
         [InlineKeyboardButton(text=f"وضعیت ربات: {status_text}", callback_data="admin_toggle")],
@@ -138,18 +130,16 @@ async def process_broadcast(m: Message, state: FSMContext):
     await state.clear()
     users = await get_all_users()
     await m.answer(f"⏳ در حال ارسال پیام به {len(users)} کاربر...")
-    
     success = 0
     for user_id in users:
         try:
             await bot.send_message(chat_id=int(user_id), text=m.text)
             success += 1
-            await asyncio.sleep(0.05) # جلوگیری از بلاک شدن توسط تلگرام
-        except:
-            pass
-    await m.answer(f"✅ پیام همگانی با موفقیت برای {success} کاربر ارسال شد.")
+            await asyncio.sleep(0.05)
+        except: pass
+    await m.answer(f"✅ پیام همگانی برای {success} کاربر ارسال شد.")
 
-# ================= پردازش عکس (ساخت و ادیت) =================
+# ================= پردازش عکس =================
 @dp.message(F.photo)
 async def handle_photo(m: Message):
     await bot.send_chat_action(m.chat.id, ChatAction.TYPING)
@@ -157,70 +147,58 @@ async def handle_photo(m: Message):
         file = await bot.get_file(m.photo[-1].file_id)
         file_path = f"/tmp/{m.photo[-1].file_id}.jpg"
         await bot.download_file(file.file_path, file_path)
-        
         with open(file_path, "rb") as f:
             base64_image = base64.b64encode(f.read()).decode('utf-8')
-            
         caption = m.caption or ""
-        
-        # اگر کاربر درخواست ادیت داده باشد
         if "ادیت" in caption or "تغییر" in caption:
-            await m.answer("🎨 در حال ادیت عکس شما، لطفاً صبر کنید...")
-            # ۱. از هوش مصنوعی می‌خوایم عکس رو توصیف کنه و تغییرات رو اعمال کنه
+            await m.answer("🎨 در حال ادیت عکس شما...")
             resp = await client.chat.completions.create(
                 model="qwen/qwen3.8-27b", 
                 messages=[{"role": "user", "content": [
-                    {"type": "text", "text": f"این عکس رو دقیق توصیف کن. سپس این تغییر را در توصیف اعمال کن: '{caption}'. خروجی فقط یک پرامپت انگلیسی دقیق برای تولید عکس جدید باشد."},
+                    {"type": "text", "text": f"این عکس رو دقیق توصیف کن. سپس این تغییر را اعمال کن: '{caption}'. خروجی فقط یک پرامپت انگلیسی دقیق برای تولید عکس جدید باشد."},
                     {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
-                ]}],
-                max_tokens=300,
+                ]}], max_tokens=300,
             )
             new_prompt = resp.choices[0].message.content.strip()
-            
-            # ۲. تولید عکس جدید با Pollinations
             encoded_prompt = urllib.parse.quote(new_prompt)
             image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&enhance=true"
-            
             await m.answer_photo(photo=image_url, caption="✨ این هم نسخه ادیت شده عکس شما!")
-            return
         else:
-            # اگر فقط عکس فرستاده و کپشن ندارد، تحلیل عادی
             resp = await client.chat.completions.create(
                 model="qwen/qwen3.8-27b", 
                 messages=[{"role": "user", "content": [
                     {"type": "text", "text": "این عکس رو به فارسی تحلیل کن. توش چیه؟"},
                     {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
-                ]}],
-                max_tokens=500,
+                ]}], max_tokens=500,
             )
             await m.answer(resp.choices[0].message.content.strip())
     except Exception as e:
         await m.answer(f"خطا در پردازش عکس:\n{str(e)}")
 
-# ================= پردازش متن (شامل ساخت عکس) =================
+# ================= پردازش متن =================
 @dp.message(F.text)
 async def handle_text(m: Message, state: FSMContext):
-    # چک کردن حالت تعمیرات (اگر ادمین نبود)
     status = await redis.get("bot_status")
     if status == "maintenance" and m.from_user.id != ADMIN_ID:
-        return await m.answer("🤖 ربات در حال حاضر در حال بروزرسانی است. لطفا بعدا مراجعه کنید.")
+        return await m.answer("🤖 ربات در حال حاضر در حال بروزرسانی است.")
 
     uid = m.from_user.id
     text = m.text
     
-    # چک کردن دستور ساخت عکس
-    if "عکس بساز" in text or "تصویر بساز" in text:
+    # هوشمندسازی ساخت عکس (اگر کلمه عکس + بساز/بکش بود)
+    if ("عکس" in text or "تصویر" in text) and ("بساز" in text or "بکش" in text or "تولید" in text):
         await bot.send_chat_action(m.chat.id, ChatAction.UPLOAD_PHOTO)
-        prompt = text.replace("عکس بساز", "").replace("تصویر بساز", "").strip()
+        # حذف کلمات اضافی برای پیدا کردن پرامپت اصلی
+        prompt = text.replace("عکس", "").replace("تصویر", "").replace("بساز", "").replace("بکش", "").replace("برام", "").replace("خودت", "").replace("یه", "").strip()
+        
         if not prompt:
-            return await m.answer("لطفاً بعد از عبارت «عکس بساز» موضوع عکس را بنویسید. مثلاً: عکس بساز از یک گربه فضانورد")
+            return await m.answer("لطفاً موضوع عکس را هم بنویسید. مثلاً: «عکس بساز از یک گربه با لباس قرمز»")
         
         encoded_prompt = urllib.parse.quote(prompt)
-        image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true"
+        image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&enhance=true"
         await m.answer_photo(photo=image_url, caption=f"🎨 **عکس ساخته شد:**\n{prompt}")
         return
 
-    # ... (بقیه کدهای پردازش متن، ویس، قیمت‌ها و هوش مصنوعی دقیقا مثل قبل) ...
     await process_text(m, text)
 
 async def process_text(m: Message, text: str):
@@ -294,38 +272,31 @@ async def process_text(m: Message, text: str):
         try: await save_msg(uid, "assistant", answer)
         except: pass
 
-        # ارسال ویس
         if any(w in text for w in ["ویس", "صدا", "بخون"]):
             await bot.send_chat_action(m.chat.id, ChatAction.RECORD_VOICE)
             try:
                 voice_model = "fa-IR-FaridNeural"
                 if any(w in text for w in ["زن", "دختر", "زنانه", "دخترونه", "مامان"]):
                     voice_model = "fa-IR-DilaraNeural"
-                
                 communicate = edge_tts.Communicate(answer, voice_model)
                 mp3_path = f"/tmp/voice_{uid}.mp3"
                 await communicate.save(mp3_path)
-                
                 ogg_path = f"/tmp/voice_{uid}.ogg"
                 audio = AudioSegment.from_file(mp3_path, format="mp3")
                 audio.export(ogg_path, format="ogg", codec="libopus")
-                
                 await m.answer_voice(FSInputFile(ogg_path), caption="🎙 این هم ویس درخواستی شما!")
                 return
-            except Exception as e:
-                print(f"TTS Error: {e}")
+            except Exception as e: print(f"TTS Error: {e}")
                 
         await m.answer(answer)
     except Exception as e:
         await m.answer(f"خطای هوش مصنوعی:\n{str(e)}")
 
-# ================= پردازش ویس دریافتی =================
 @dp.message(F.voice)
 async def handle_voice(m: Message):
     status = await redis.get("bot_status")
     if status == "maintenance" and m.from_user.id != ADMIN_ID:
         return await m.answer("🤖 ربات در حال حاضر در حال بروزرسانی است.")
-
     await bot.send_chat_action(m.chat.id, ChatAction.TYPING)
     try:
         file = await bot.get_file(m.voice.file_id)
@@ -341,7 +312,6 @@ async def handle_voice(m: Message):
     except Exception as e:
         await m.answer(f"خطا در پردازش ویس:\n{str(e)}")
 
-# ================= اجرای ربات =================
 async def main():
     port = int(os.getenv("PORT", 8080))
     app = web.Application()
@@ -350,7 +320,6 @@ async def main():
     await runner.setup()
     site = web.TCPSite(runner, '0.0.0.0', port)
     await site.start()
-
     await init_db()
     await set_commands(bot)
     await dp.start_polling(bot)
