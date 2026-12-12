@@ -1,8 +1,8 @@
 import asyncio, os, random
 from dotenv import load_dotenv
 from aiogram import Bot, Dispatcher, F
-from aiogram.types import Message, ChatAction
-from aiogram.enums import ParseMode
+from aiogram.types import Message
+from aiogram.enums import ParseMode, ChatAction
 from openai import AsyncOpenAI
 from aiohttp import web
 
