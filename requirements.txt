@@ -5,3 +5,5 @@ aiohttp
 upstash-redis
 certifi
 edge-tts
+pydub
+imageio-ffmpeg
