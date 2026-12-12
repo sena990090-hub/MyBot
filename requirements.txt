@@ -4,3 +4,4 @@ python-dotenv
 aiohttp
 motor
 certifi
+dnspython
