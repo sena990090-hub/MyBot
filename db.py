@@ -1,5 +1,11 @@
 import os
+import certifi
+import dns.resolver
 from motor.motor_asyncio import AsyncIOMotorClient
+
+# ترفند عبور از فایروال Render با استفاده از DNS گوگل
+dns.resolver.default_resolver = dns.resolver.Resolver(configure=False)
+dns.resolver.default_resolver.nameservers = ['8.8.8.8']
 
 messages_collection = None
 
@@ -11,8 +17,12 @@ async def init_db():
         return
     
     try:
-        # دیگه نیازی به تنظیمات SSL توی کد نیست چون توی لینک گذاشتیم
-        client = AsyncIOMotorClient(uri, serverSelectionTimeoutMS=5000)
+        client = AsyncIOMotorClient(
+            uri,
+            tlsCAFile=certifi.where(),
+            tlsAllowInvalidCertificates=True,
+            serverSelectionTimeoutMS=5000
+        )
         
         # پینگ کردن دیتابیس برای تست اتصال
         await client.admin.command('ping')
