@@ -11,10 +11,10 @@ from prompts import SYSTEM_PROMPT
 
 load_dotenv()
 
-# اتصال به هوش مصنوعی گوگل (Gemini)
+# اینجا آدرس گوگل رو مستقیم توی کد گذاشتم که دیگه خراب نشه
 client = AsyncOpenAI(
     api_key=os.getenv("OPENAI_API_KEY"),
-    base_url=os.getenv("OPENAI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/")
+    base_url="https://generativelanguage.googleapis.com/v1beta/openai/"
 )
 
 bot = Bot(os.getenv("BOT_TOKEN"))
@@ -47,7 +47,7 @@ async def chat(m: Message):
 
     try:
         resp = await client.chat.completions.create(
-            model="gemini-1.5-pro", 
+            model="gemini-1.5-flash",  # مدل استاندارد و پرسرعت گوگل
             messages=messages,
             temperature=0.85,
             max_tokens=500,
@@ -59,7 +59,6 @@ async def chat(m: Message):
         await m.answer(answer, parse_mode=ParseMode.HTML)
     except Exception as e:
         print(f"Error: {e}")
-        # این خط رو تغییر دادم تا ارور واقعی رو بهت نشون بده
         await m.answer(f"خطای دقیق سیستم:\n{e}") 
 
 async def main():
