@@ -97,29 +97,48 @@ async def handle_voice(m: Message):
     except Exception as e:
         await m.answer(f"خطا در پردازش ویس:\n{str(e)}")
 
-# ================= توابع کمکی (هوا و قیمت) =================
+# ================= توابع کمکی (هوا، قیمت، طلا) =================
 async def get_weather(city):
     url = f"https://wttr.in/{city}?format=%C+%t+%w&lang=fa"
-    async with aiohttp.ClientSession() as session:
-        async with session.get(url) as response:
-            if response.status == 200:
-                return await response.text()
-            return None
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url, timeout=5) as response:
+                if response.status == 200:
+                    return await response.text()
+    except Exception:
+        pass
+    return None
 
 async def get_crypto_price(coin):
-    async with aiohttp.ClientSession() as session:
-        if coin == "BTC":
-            url = "https://api.coindesk.com/v1/bpi/currentprice.json"
-            async with session.get(url) as response:
+    try:
+        async with aiohttp.ClientSession() as session:
+            if coin == "BTC":
+                url = "https://api.coincap.io/v2/assets/bitcoin"
+                async with session.get(url, timeout=5) as response:
+                    if response.status == 200:
+                        data = await response.json()
+                        return float(data['data']['priceUsd'])
+            elif coin == "ETH":
+                url = "https://api.coincap.io/v2/assets/ethereum"
+                async with session.get(url, timeout=5) as response:
+                    if response.status == 200:
+                        data = await response.json()
+                        return float(data['data']['priceUsd'])
+    except Exception:
+        pass
+    return None
+
+async def get_gold_price():
+    try:
+        async with aiohttp.ClientSession() as session:
+            # API آنلاین برای قیمت لحظه‌ای انس طلا
+            url = "https://api.gold-api.com/price/XAU"
+            async with session.get(url, timeout=5) as response:
                 if response.status == 200:
                     data = await response.json()
-                    return float(data['bpi']['USD']['rate_float'])
-        elif coin == "ETH":
-            url = "https://api.kraken.com/0/public/Ticker?pair=ETHUSD"
-            async with session.get(url) as response:
-                if response.status == 200:
-                    data = await response.json()
-                    return float(data['result']['XETHZUSD']['c'][0])
+                    return float(data['price'])
+    except Exception:
+        pass
     return None
 
 # ================= منطق پردازش متن =================
@@ -137,21 +156,31 @@ async def process_text(m: Message, text: str):
         else:
             return await m.answer("متاسفانه نتونستم اطلاعات هوای این شهر رو پیدا کنم.")
 
-    # ۲. چک کردن قیمت ارز دیجیتال
-    if "قیمت" in text or "بیت کوین" in text or "دلار" in text or "اتریوم" in text:
-        if "بیت" in text:
+    # ۲. چک کردن قیمت‌ها
+    if "قیمت" in text or "بیت" in text or "دلار" in text or "اتریوم" in text or "طلا" in text:
+        # قیمت طلا
+        if "طلا" in text:
+            price = await get_gold_price()
+            if price:
+                return await m.answer(f"🏆 **قیمت لحظه‌ای انس طلا:**\n{price:,.2f} دلار")
+            else:
+                return await m.answer("متاسفانه الان نتونستم قیمت طلا رو بگیرم. کمی بعد دوباره امتحان کن.")
+                
+        # قیمت بیت‌کوین
+        elif "بیت" in text:
             price = await get_crypto_price("BTC")
             if price:
                 return await m.answer(f"💰 **قیمت بیت کوین:**\n{price:,.2f} دلار")
             else:
-                return await m.answer("خطا در دریافت قیمت بیت‌کوین.")
+                return await m.answer("متاسفانه الان نتونستم قیمت بیت‌کوین رو بگیرم.")
                 
+        # قیمت اتریوم
         elif "اتریوم" in text:
             price = await get_crypto_price("ETH")
             if price:
                 return await m.answer(f"💰 **قیمت اتریوم:**\n{price:,.2f} دلار")
             else:
-                return await m.answer("خطا در دریافت قیمت اتریوم.")
+                return await m.answer("متاسفانه الان نتونستم قیمت اتریوم رو بگیرم.")
                 
         elif "دلار" in text:
             return await m.answer("برای قیمت دلار به صورت لحظه‌ای، دسترسی به API معتبر ایرانی نیازه. ولی معمولاً قیمت‌ها متغیره! 😅") 
