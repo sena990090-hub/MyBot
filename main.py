@@ -28,9 +28,7 @@ async def handle(request):
 
 # ================= تنظیم منوی تلگرام =================
 async def set_commands(bot: Bot):
-    commands_default = [
-        BotCommand(command="start", description="شروع مجدد ربات 🌱")
-    ]
+    commands_default = [BotCommand(command="start", description="شروع مجدد ربات 🌱")]
     await bot.set_my_commands(commands=commands_default, scope=BotCommandScopeDefault())
 
     if ADMIN_ID != 0:
@@ -233,7 +231,7 @@ async def process_text(m: Message, text: str):
 
     try:
         resp = await client.chat.completions.create(
-            model="openai/gpt-oss-120b", # مدل طلایی که قبلا جواب داده بود
+            model="openai/gpt-oss-120b", 
             messages=messages,
             temperature=0.7,
             max_tokens=300,
@@ -254,11 +252,17 @@ async def process_text(m: Message, text: str):
         try: await save_msg(uid, "assistant", answer)
         except: pass
 
-        # ۶. قابلیت ارسال ویس واقعی
-        if "ویس" in text and ("بفرست" in text or "بده" in text or "بخون" in text):
+        # ۶. قابلیت ارسال ویس واقعی (تشخیص خودکار زن یا مرد)
+        # اگر کلمات ویس، صدا یا بخون در متن بود
+        if any(w in text for w in ["ویس", "صدا", "بخون"]):
             await bot.send_chat_action(m.chat.id, ChatAction.RECORD_VOICE)
             try:
-                communicate = edge_tts.Communicate(answer, "fa-IR-FaridNeural")
+                # تشخیص جنسیت صدا
+                voice_model = "fa-IR-FaridNeural" # صدای مرد (پیش‌فرض)
+                if any(w in text for w in ["زن", "دختر", "زنانه", "دخترونه", "مامان"]):
+                    voice_model = "fa-IR-DilaraNeural" # صدای زن
+                
+                communicate = edge_tts.Communicate(answer, voice_model)
                 audio_path = f"/tmp/voice_{uid}.mp3"
                 await communicate.save(audio_path)
                 
