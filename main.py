@@ -1,4 +1,4 @@
-import asyncio, os, random
+import asyncio, os
 from dotenv import load_dotenv
 from aiogram import Bot, Dispatcher, F
 from aiogram.types import Message
@@ -11,10 +11,8 @@ from prompts import SYSTEM_PROMPT
 
 load_dotenv()
 
-# اتصال مستقیم به هوش مصنوعی گوگل
 genai.configure(api_key=os.getenv("OPENAI_API_KEY"))
 
-# تنظیم مدل جدید گوگل طبق توصیه خودشان
 model = genai.GenerativeModel(
     model_name="gemini-3.8-flash",
     system_instruction=SYSTEM_PROMPT
@@ -23,7 +21,6 @@ model = genai.GenerativeModel(
 bot = Bot(os.getenv("BOT_TOKEN"))
 dp = Dispatcher()
 
-# وب سرور کوچک برای اینکه Render رایگان راضی بشه
 async def handle(request):
     return web.Response(text="Bot is running successfully!")
 
@@ -47,7 +44,6 @@ async def chat(m: Message):
     await save_msg(uid, "user", m.text)
     history = await get_history(uid)
     
-    # تبدیل تاریخچه چت به فرمت مخصوص گوگل
     contents = []
     for msg in history:
         if msg["role"] == "user":
@@ -56,12 +52,11 @@ async def chat(m: Message):
             contents.append({"role": "model", "parts": [msg["content"]]})
 
     try:
-        # درخواست از گوگل
         response = await model.generate_content_async(contents)
         answer = response.text.strip()
         await save_msg(uid, "assistant", answer)
 
-        await asyncio.sleep(random.uniform(0.8, 2.2))  # حس آدم‌مانند
+        # دیگه خبری از asyncio.sleep نیست تا فوری جواب بده
         await m.answer(answer, parse_mode=ParseMode.HTML)
     except Exception as e:
         print(f"Error: {e}")
