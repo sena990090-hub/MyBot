@@ -7,3 +7,4 @@ certifi
 edge-tts
 pydub
 imageio-ffmpeg
+audioop-lts
