@@ -43,3 +43,15 @@ async def get_history(user_id, limit=10):
     if not history_str: return []
     history = json.loads(history_str)
     return history[-limit:]
+
+# توابع جدید برای اسم دلخواه
+async def set_bot_name(user_id, name):
+    if redis:
+        await redis.set(f"bot_name:{user_id}", name)
+
+async def get_bot_name(user_id):
+    if redis:
+        name = await redis.get(f"bot_name:{user_id}")
+        if name:
+            return name.decode('utf-8') if isinstance(name, bytes) else name
+    return None
