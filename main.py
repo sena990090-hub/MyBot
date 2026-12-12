@@ -5,7 +5,7 @@ from aiogram.types import Message, FSInputFile, BotCommand, BotCommandScopeDefau
 from aiogram.enums import ParseMode, ChatAction
 from openai import AsyncOpenAI
 from aiohttp import web
-from gtts import gTTS
+import edge_tts
 
 from db import init_db, save_msg, get_history, add_user, get_users_count, get_all_users, set_bot_name, get_bot_name
 from prompts import SYSTEM_PROMPT
@@ -28,13 +28,11 @@ async def handle(request):
 
 # ================= تنظیم منوی تلگرام =================
 async def set_commands(bot: Bot):
-    # منوی پیش‌فرض برای همه کاربران (فقط استارت)
     commands_default = [
         BotCommand(command="start", description="شروع مجدد ربات 🌱")
     ]
     await bot.set_my_commands(commands=commands_default, scope=BotCommandScopeDefault())
 
-    # منوی اختصاصی برای ادمین (شامل استارت و پنل مدیریت)
     if ADMIN_ID != 0:
         try:
             commands_admin = [
@@ -218,7 +216,7 @@ async def process_text(m: Message, text: str):
         if ("دلار" in clean_query or "تتر" in clean_query) and usd:
             return await m.answer(f"💵 **قیمت دلار:**\n{usd:,.0f} تومان")
 
-    # ۴. چت عادی (با حافظه و هویت اختصاصی)
+    # ۴. چت عادی (با حافظه)
     try:
         await save_msg(uid, "user", text)
         history = await get_history(uid)
@@ -235,7 +233,7 @@ async def process_text(m: Message, text: str):
 
     try:
         resp = await client.chat.completions.create(
-            model="openai/gpt-oss-120b", 
+            model="llama-3.3-70b-versatile", # مدل پایدار و قوی گروک
             messages=messages,
             temperature=0.7,
             max_tokens=300,
@@ -256,18 +254,21 @@ async def process_text(m: Message, text: str):
         try: await save_msg(uid, "assistant", answer)
         except: pass
 
-        # ۶. قابلیت ارسال ویس واقعی
+        # ۶. قابلیت ارسال ویس واقعی (با edge-tts)
         if "ویس" in text and ("بفرست" in text or "بده" in text or "بخون" in text):
             await bot.send_chat_action(m.chat.id, ChatAction.RECORD_VOICE)
             try:
-                tts = gTTS(text=answer, lang='fa', slow=False)
+                # استفاده از صدای طبیعی مایکروسافت (فرید)
+                communicate = edge_tts.Communicate(answer, "fa-IR-FaridNeural")
                 audio_path = f"/tmp/voice_{uid}.mp3"
-                tts.save(audio_path)
+                await communicate.save(audio_path)
+                
                 voice_file = FSInputFile(audio_path)
                 await m.answer_audio(voice_file, caption="🎙 این هم ویس درخواستی شما!")
                 return
             except Exception as e:
-                pass # اگه خطا داد، برو متن رو بفرست
+                print(f"TTS Error: {e}")
+                # اگه ساخت ویس خطا داد، برو متن رو بفرست
                 
         await m.answer(answer)
     except Exception as e:
@@ -288,7 +289,7 @@ async def main():
     await site.start()
 
     await init_db()
-    await set_commands(bot) # تنظیم منوی ربات
+    await set_commands(bot)
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
