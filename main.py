@@ -109,21 +109,15 @@ async def get_weather(city):
         pass
     return None
 
-async def get_crypto_price(coin):
+async def get_crypto_price(symbol):
     try:
         async with aiohttp.ClientSession() as session:
-            if coin == "BTC":
-                url = "https://api.coincap.io/v2/assets/bitcoin"
-                async with session.get(url, timeout=5) as response:
-                    if response.status == 200:
-                        data = await response.json()
-                        return float(data['data']['priceUsd'])
-            elif coin == "ETH":
-                url = "https://api.coincap.io/v2/assets/ethereum"
-                async with session.get(url, timeout=5) as response:
-                    if response.status == 200:
-                        data = await response.json()
-                        return float(data['data']['priceUsd'])
+            # استفاده از API صرافی کوین‌بیس (بسیار پایدار)
+            url = f"https://api.coinbase.com/v2/prices/{symbol}-USD/spot"
+            async with session.get(url, timeout=5) as response:
+                if response.status == 200:
+                    data = await response.json()
+                    return float(data['data']['amount'])
     except Exception:
         pass
     return None
@@ -131,7 +125,6 @@ async def get_crypto_price(coin):
 async def get_gold_price():
     try:
         async with aiohttp.ClientSession() as session:
-            # API آنلاین برای قیمت لحظه‌ای انس طلا
             url = "https://api.gold-api.com/price/XAU"
             async with session.get(url, timeout=5) as response:
                 if response.status == 200:
@@ -162,9 +155,13 @@ async def process_text(m: Message, text: str):
         if "طلا" in text:
             price = await get_gold_price()
             if price:
-                return await m.answer(f"🏆 **قیمت لحظه‌ای انس طلا:**\n{price:,.2f} دلار")
+                if "گرم" in text:
+                    gram_price = price / 31.1034768
+                    return await m.answer(f"🏆 **قیمت لحظه‌ای هر گرم طلا:**\n{gram_price:,.2f} دلار")
+                else:
+                    return await m.answer(f"🏆 **قیمت لحظه‌ای انس طلا:**\n{price:,.2f} دلار")
             else:
-                return await m.answer("متاسفانه الان نتونستم قیمت طلا رو بگیرم. کمی بعد دوباره امتحان کن.")
+                return await m.answer("متاسفانه الان نتونستم قیمت طلا رو بگیرم.")
                 
         # قیمت بیت‌کوین
         elif "بیت" in text:
