@@ -233,7 +233,7 @@ async def process_text(m: Message, text: str):
 
     try:
         resp = await client.chat.completions.create(
-            model="llama-3.3-70b-versatile", # مدل پایدار و قوی گروک
+            model="llama-3.1-8b-instant", # مدل فوق سریع و پایدار گروک
             messages=messages,
             temperature=0.7,
             max_tokens=300,
@@ -254,11 +254,10 @@ async def process_text(m: Message, text: str):
         try: await save_msg(uid, "assistant", answer)
         except: pass
 
-        # ۶. قابلیت ارسال ویس واقعی (با edge-tts)
+        # ۶. قابلیت ارسال ویس واقعی
         if "ویس" in text and ("بفرست" in text or "بده" in text or "بخون" in text):
             await bot.send_chat_action(m.chat.id, ChatAction.RECORD_VOICE)
             try:
-                # استفاده از صدای طبیعی مایکروسافت (فرید)
                 communicate = edge_tts.Communicate(answer, "fa-IR-FaridNeural")
                 audio_path = f"/tmp/voice_{uid}.mp3"
                 await communicate.save(audio_path)
@@ -268,7 +267,6 @@ async def process_text(m: Message, text: str):
                 return
             except Exception as e:
                 print(f"TTS Error: {e}")
-                # اگه ساخت ویس خطا داد، برو متن رو بفرست
                 
         await m.answer(answer)
     except Exception as e:
