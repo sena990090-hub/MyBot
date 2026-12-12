@@ -1,10 +1,11 @@
 import asyncio, os, base64, aiohttp, time, re
 from dotenv import load_dotenv
 from aiogram import Bot, Dispatcher, F
-from aiogram.types import Message
+from aiogram.types import Message, FSInputFile
 from aiogram.enums import ParseMode, ChatAction
 from openai import AsyncOpenAI
 from aiohttp import web
+from gtts import gTTS
 
 from db import init_db, save_msg, get_history, add_user, get_users_count, get_all_users, set_bot_name, get_bot_name
 from prompts import SYSTEM_PROMPT
@@ -91,7 +92,7 @@ async def start(m: Message):
     await add_user(m.from_user.id)
     name = await get_bot_name(m.from_user.id)
     bot_name = name if name else "دستیار باهوش سینا"
-    await m.answer(f"سلام! خوش اومدی 🌱 من {bot_name} هستم.\nمن می‌تونم عکس ببینم، ویس گوش بدم، هوا رو بگم و قیمت‌های لحظه‌ای رو بهت بدم! چطوری؟")
+    await m.answer(f"سلام! خوش اومدی 🌱 من {bot_name} هستم.\nمن می‌تونم عکس ببینم، ویس گوش بدم (و حتی ویس بفرستم!)، هوا رو بگم و قیمت‌های لحظه‌ای رو بهت بدم! چطوری؟")
 
 # ================= پنل ادمین =================
 @dp.message(F.text == "/admin")
@@ -131,7 +132,7 @@ async def handle_photo(m: Message):
     except Exception as e:
         await m.answer(f"خطا در تحلیل عکس:\n{str(e)}")
 
-# ================= پردازش ویس =================
+# ================= پردازش ویس دریافتی =================
 @dp.message(F.voice)
 async def handle_voice(m: Message):
     await bot.send_chat_action(m.chat.id, ChatAction.TYPING)
@@ -205,7 +206,6 @@ async def process_text(m: Message, text: str):
         if not history: history = [{"role": "user", "content": text}]
     except: history = [{"role": "user", "content": text}]
 
-    # چک کردن اینکه کاربر اسم خاصی برای ربات گذاشته یا نه
     custom_name = await get_bot_name(uid)
     name_instruction = f"\n[نام فعلی تو برای این کاربر {custom_name} است. خودت را با این نام معرفی کن.]" if custom_name else ""
 
@@ -227,16 +227,33 @@ async def process_text(m: Message, text: str):
         else:
             answer = answer.strip()
             
-        # ۵. بررسی ترفند تغییر نام (اگر هوش مصنوعی تگ SET_NAME رو فرستاده باشه)
+        # ۵. بررسی ترفند تغییر نام
         name_match = re.search(r'\[SET_NAME:\s*(.*?)\]', answer)
         if name_match:
             new_name = name_match.group(1).strip()
             await set_bot_name(uid, new_name)
-            # حذف تگ از متنی که به کاربر نمایش داده میشه
             answer = re.sub(r'\[SET_NAME:.*?\]', '', answer).strip()
 
         try: await save_msg(uid, "assistant", answer)
         except: pass
+
+        # ۶. قابلیت ارسال ویس واقعی (اگر کاربر کلمه ویس رو بگه)
+        if "ویس" in text and ("بفرست" in text or "بده" in text or "بخون" in text):
+            await bot.send_chat_action(m.chat.id, ChatAction.RECORD_VOICE)
+            try:
+                # ساخت فایل صوتی با gTTS
+                tts = gTTS(text=answer, lang='fa', slow=False)
+                audio_path = f"/tmp/voice_{uid}.mp3"
+                tts.save(audio_path)
+                
+                # ارسال به تلگرام
+                voice_file = FSInputFile(audio_path)
+                await m.answer_audio(voice_file, caption="🎙 این هم ویس درخواستی شما!")
+                return # دیگه متن رو دوباره نمی‌فرستیم
+            except Exception as e:
+                await m.answer(f"خطا در ساخت ویس:\n{str(e)}")
+                # اگه ساخت ویس خطا داد، حداقل متن رو بفرست
+                
         await m.answer(answer)
     except Exception as e:
         await m.answer(f"خطای هوش مصنوعی:\n{str(e)}")
