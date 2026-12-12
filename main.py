@@ -233,7 +233,7 @@ async def process_text(m: Message, text: str):
 
     try:
         resp = await client.chat.completions.create(
-            model="llama-3.1-8b-instant", # مدل فوق سریع و پایدار گروک
+            model="mixtral-8x7b-32768", # مدل پایدار و ضدگلوله Mixtral
             messages=messages,
             temperature=0.7,
             max_tokens=300,
