@@ -13,9 +13,16 @@ load_dotenv()
 
 genai.configure(api_key=os.getenv("OPENAI_API_KEY"))
 
+# تنظیمات مدل برای سرعت بالا
+generation_config = {
+    "temperature": 0.7,
+    "max_output_tokens": 300, # جلوگیری از جواب‌های خیلی طولانی که زمان‌بره
+}
+
 model = genai.GenerativeModel(
     model_name="gemini-3.8-flash",
-    system_instruction=SYSTEM_PROMPT
+    system_instruction=SYSTEM_PROMPT,
+    generation_config=generation_config
 )
 
 bot = Bot(os.getenv("BOT_TOKEN"))
@@ -52,6 +59,7 @@ async def chat(m: Message):
     try:
         response = await model.generate_content_async(contents)
         answer = response.text.strip()
+        
         try:
             await save_msg(uid, "assistant", answer)
         except Exception as e:
@@ -63,7 +71,7 @@ async def chat(m: Message):
         await m.answer(f"خطای هوش مصنوعی:\n{str(e)}") 
 
 async def main():
-    # ۱. اول وب‌سرور رو روشن می‌کنیم تا رندر ارور پورت نده
+    # ۱. اول وب‌سرور روشن میشه
     port = int(os.getenv("PORT", 8080))
     app = web.Application()
     app.router.add_get('/', handle)
@@ -71,11 +79,9 @@ async def main():
     await runner.setup()
     site = web.TCPSite(runner, '0.0.0.0', port)
     await site.start()
-    print(f"Web server started on port {port}")
 
-    # ۲. بعد ربات رو روشن می‌کنیم
+    # ۲. بعد ربات تلگرام
     await init_db()
-    print("Starting Telegram bot...")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
