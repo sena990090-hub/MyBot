@@ -203,7 +203,6 @@ async def handle_text(m: Message, state: FSMContext):
 async def process_text(m: Message, text: str):
     uid = m.from_user.id
 
-    # استفاده از ChatActionSender برای کل فرآیند
     async with ChatActionSender.typing(bot=bot, chat_id=m.chat.id):
         if "هوا" in text:
             words = text.replace("هوا", "").replace("چطوره", "").replace("؟", "").strip().split()
@@ -256,8 +255,8 @@ async def process_text(m: Message, text: str):
         messages = [{"role": "system", "content": combined_system}] + history
 
         try:
-            # ۱. ارسال پیام اولیه "در حال فکر کردن..."
-            bot_msg = await m.answer("🤔 در حال فکر کردن...")
+            # ۱. ارسال پیام اولیه Thinking
+            bot_msg = await m.answer("Thinking")
             
             # ۲. درخواست استریم از هوش مصنوعی
             stream = await client.chat.completions.create(
