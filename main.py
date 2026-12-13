@@ -89,58 +89,49 @@ async def get_live_prices():
     cache.update({"usd": usd, "gold": gold, "btc": btc, "last_update": time.time()})
     return usd, gold, btc
 
-@dp.message(F.text == "/start")
-async def start(m: Message):
-    await add_user(m.from_user.id)
-    name = await get_bot_name(m.from_user.id)
-    await m.answer(f"سلام! خوش اومدی 🌱 من {name or 'دستیار باهوش سینا'} هستم.\nمن می‌تونم عکس بسازم، ادیت کنم، ویس بفرستم و قیمت‌ها رو بگم! چطوری؟")
+# ================= تابع جامع ادیت عکس =================
+async def process_image_edit(m: Message, base64_image: str, edit_request: str):
+    await m.answer("🎨 در حال تحلیل عکس و اعمال تغییرات شما... (ممکن است کمی طول بکشد)")
+    try:
+        # ۱. هوش مصنوعی عکس رو می‌بینه و تغییر رو می‌فهمه
+        resp = await client.chat.completions.create(
+            model="qwen/qwen3.8-27b", 
+            messages=[{"role": "user", "content": [
+                {"type": "text", "text": f"You are an expert photo editor. Analyze this image carefully. The user wants to edit it with this request: '{edit_request}'. Generate a highly detailed English text-to-image prompt that recreates the image perfectly but with the requested edits applied. Pay attention to style, lighting, and subjects. Output ONLY the final English prompt."},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
+            ]}], max_tokens=300,
+        )
+        new_prompt = resp.choices[0].message.content.strip().replace('"', '').replace("'", "")
+        
+        # ۲. ساخت لینک عکس جدید
+        encoded_prompt = urllib.parse.quote(new_prompt)
+        image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=flux&width=1024&height=1024"
+        
+        # ۳. دانلود با ۵ بار تلاش مجدد
+        success = False
+        for attempt in range(5):
+            try:
+                async with aiohttp.ClientSession() as session:
+                    async with session.get(image_url, timeout=120) as img_resp:
+                        if img_resp.status == 200:
+                            img_data = await img_resp.read()
+                            img_path = f"/tmp/edited_{m.from_user.id}.jpg"
+                            with open(img_path, "wb") as f:
+                                f.write(img_data)
+                            await m.answer_photo(photo=FSInputFile(img_path), caption=f"✨ **عکس با موفقیت ادیت شد!**\nدرخواست شما: {edit_request}")
+                            success = True
+                            break
+            except Exception as e:
+                print(f"Edit attempt {attempt+1} error: {e}")
+            await asyncio.sleep(3)
+            
+        if not success:
+            await m.answer("متاسفانه سرور ادیت الان شلوغه. دوباره تلاش کن.")
+    except Exception as e:
+        await m.answer(f"خطا در ادیت عکس:\n{str(e)}")
 
-# ================= پنل ادمین =================
-@dp.message(Command("admin"))
-async def admin_panel(m: Message):
-    if m.from_user.id != ADMIN_ID:
-        return await m.answer("⛔️ شما دسترسی به پنل ادمین ندارید.")
-    status = await redis.get("bot_status") or "active"
-    status_text = "🟢 روشن (فعال)" if status == "active" else "🔴 خاموش (تعمیرات)"
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📢 ارسال پیام همگانی", callback_data="admin_broadcast")],
-        [InlineKeyboardButton(text=f"وضعیت ربات: {status_text}", callback_data="admin_toggle")],
-        [InlineKeyboardButton(text="📊 آمار کاربران", callback_data="admin_stats")]
-    ])
-    await m.answer("👨‍💻 **پنل مدیریت ربات**\nلطفاً یک گزینه را انتخاب کنید:", reply_markup=kb)
 
-@dp.callback_query(F.data == "admin_stats")
-async def admin_stats(call: CallbackQuery):
-    count = await get_users_count()
-    await call.message.answer(f"📊 **آمار ربات:**\n\nتعداد کل کاربران: {count} نفر")
-
-@dp.callback_query(F.data == "admin_toggle")
-async def admin_toggle(call: CallbackQuery):
-    status = await redis.get("bot_status") or "active"
-    new_status = "maintenance" if status == "active" else "active"
-    await redis.set("bot_status", new_status)
-    await call.message.answer(f"وضعیت ربات با موفقیت به **{new_status}** تغییر یافت.")
-
-@dp.callback_query(F.data == "admin_broadcast")
-async def admin_broadcast(call: CallbackQuery, state: FSMContext):
-    await state.set_state(AdminStates.waiting_for_broadcast)
-    await call.message.answer("📢 لطفاً متن پیام همگانی خود را ارسال کنید:")
-
-@dp.message(AdminStates.waiting_for_broadcast)
-async def process_broadcast(m: Message, state: FSMContext):
-    await state.clear()
-    users = await get_all_users()
-    await m.answer(f"⏳ در حال ارسال پیام به {len(users)} کاربر...")
-    success = 0
-    for user_id in users:
-        try:
-            await bot.send_message(chat_id=int(user_id), text=m.text)
-            success += 1
-            await asyncio.sleep(0.05)
-        except: pass
-    await m.answer(f"✅ پیام همگانی برای {success} کاربر ارسال شد.")
-
-# ================= پردازش عکس =================
+# ================= پردازش عکس دریافتی =================
 @dp.message(F.photo)
 async def handle_photo(m: Message):
     async with ChatActionSender.typing(bot=bot, chat_id=m.chat.id):
@@ -150,40 +141,13 @@ async def handle_photo(m: Message):
             await bot.download_file(file.file_path, file_path)
             with open(file_path, "rb") as f:
                 base64_image = base64.b64encode(f.read()).decode('utf-8')
+            
             caption = m.caption or ""
-            if "ادیت" in caption or "تغییر" in caption:
-                await m.answer("🎨 در حال ادیت عکس شما...")
-                resp = await client.chat.completions.create(
-                    model="qwen/qwen3.8-27b", 
-                    messages=[{"role": "user", "content": [
-                        {"type": "text", "text": f"این عکس رو دقیق توصیف کن. سپس این تغییر را اعمال کن: '{caption}'. خروجی فقط یک پرامپت انگلیسی دقیق برای تولید عکس جدید باشد."},
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
-                    ]}], max_tokens=300,
-                )
-                new_prompt = resp.choices[0].message.content.strip()
-                encoded_prompt = urllib.parse.quote(new_prompt)
-                image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=flux&width=1024&height=1024"
-                
-                # تلاش برای دانلود با ۵ بار تلاش مجدد
-                success = False
-                for attempt in range(5):
-                    try:
-                        async with aiohttp.ClientSession() as session:
-                            async with session.get(image_url, timeout=120) as img_resp:
-                                if img_resp.status == 200:
-                                    img_data = await img_resp.read()
-                                    img_path = f"/tmp/edited_{m.from_user.id}.jpg"
-                                    with open(img_path, "wb") as f:
-                                        f.write(img_data)
-                                    await m.answer_photo(photo=FSInputFile(img_path), caption="✨ این هم نسخه ادیت شده عکس شما!")
-                                    success = True
-                                    break
-                    except Exception: pass
-                    await asyncio.sleep(3)
-                
-                if not success:
-                    await m.answer("متاسفانه سرور ادیت الان شلوغه. دوباره تلاش کن.")
+            # اگر کپشن داشت یعنی میخواد ادیت کنه
+            if caption:
+                await process_image_edit(m, base64_image, caption)
             else:
+                # اگر کپشن نداشت، فقط تحلیل میکنه
                 resp = await client.chat.completions.create(
                     model="qwen/qwen3.8-27b", 
                     messages=[{"role": "user", "content": [
@@ -205,12 +169,24 @@ async def handle_text(m: Message, state: FSMContext):
     uid = m.from_user.id
     text = m.text
     
-    # تشخیص هوشمند ساخت عکس (حتی اگر کلمه بساز هم نباشه)
+    # ۱. اگر کاربر روی یک عکس ریپلای کرده باشه، می‌خواد ادیتش کنه
+    if m.reply_to_message and m.reply_to_message.photo:
+        async with ChatActionSender.upload_photo(bot=bot, chat_id=m.chat.id):
+            try:
+                file = await bot.get_file(m.reply_to_message.photo[-1].file_id)
+                file_path = f"/tmp/{m.reply_to_message.photo[-1].file_id}.jpg"
+                await bot.download_file(file.file_path, file_path)
+                with open(file_path, "rb") as f:
+                    base64_image = base64.b64encode(f.read()).decode('utf-8')
+                await process_image_edit(m, base64_image, text)
+            except Exception as e:
+                await m.answer(f"خطا در دریافت عکس ریپلای شده:\n{str(e)}")
+        return
+
+    # ۲. تشخیص هوشمند ساخت عکس جدید
     is_image_request = False
     if "عکس" in text or "تصویر" in text:
-        # اگر کاربر ریپلای نکرده باشه رو عکس، یعنی میخواد عکس بسازه
-        if not m.reply_to_message:
-            is_image_request = True
+        is_image_request = True
 
     if is_image_request:
         async with ChatActionSender.upload_photo(bot=bot, chat_id=m.chat.id):
@@ -238,7 +214,6 @@ async def handle_text(m: Message, state: FSMContext):
                 encoded_prompt = urllib.parse.quote(enhanced_prompt)
                 image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=flux&width=1024&height=1024"
                 
-                # تلاش ۵ باره برای دریافت عکس
                 success = False
                 for attempt in range(5):
                     try:
@@ -252,8 +227,6 @@ async def handle_text(m: Message, state: FSMContext):
                                     await m.answer_photo(photo=FSInputFile(img_path), caption=f"🎨 **عکس ساخته شد:**\n{prompt}")
                                     success = True
                                     break
-                                else:
-                                    print(f"Attempt {attempt+1} failed with status {img_resp.status}")
                     except Exception as e:
                         print(f"Attempt {attempt+1} error: {e}")
                     await asyncio.sleep(3) 
@@ -265,6 +238,7 @@ async def handle_text(m: Message, state: FSMContext):
                 await m.answer(f"خطا در ساخت عکس:\n{str(e)}")
         return
 
+    # ۳. چت عادی
     await process_text(m, text)
 
 async def process_text(m: Message, text: str):
