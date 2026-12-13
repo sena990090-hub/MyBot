@@ -6,4 +6,4 @@ upstash-redis
 edge-tts
 pydub
 imageio-ffmpeg
-requests
+audioop-lts
