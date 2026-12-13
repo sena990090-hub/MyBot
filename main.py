@@ -1,4 +1,4 @@
-import asyncio, os, base64, aiohttp, time, re, urllib.parse, io, random
+import asyncio, os, base64, aiohttp, time, re, urllib.parse, random, json
 from dotenv import load_dotenv
 from aiogram import Bot, Dispatcher, F
 from aiogram.types import Message, FSInputFile, BotCommand, BotCommandScopeDefault, BotCommandScopeChat, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
@@ -12,7 +12,6 @@ from aiohttp import web
 import edge_tts
 from pydub import AudioSegment
 import imageio_ffmpeg
-import requests
 
 from db import init_db, save_msg, get_history, add_user, get_users_count, get_all_users, set_bot_name, get_bot_name, redis
 from prompts import SYSTEM_PROMPT
@@ -28,7 +27,7 @@ client = AsyncOpenAI(
 bot = Bot(os.getenv("BOT_TOKEN"))
 dp = Dispatcher()
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
-NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY", "")
+HF_TOKEN = os.getenv("HUGGINGFACE_TOKEN", "")
 
 cache = {"usd": None, "gold": None, "btc": None, "last_update": 0}
 
@@ -91,67 +90,39 @@ async def get_live_prices():
     cache.update({"usd": usd, "gold": gold, "btc": btc, "last_update": time.time()})
     return usd, gold, btc
 
-# ================= تولید و ادیت عکس با NVIDIA Flux =================
-async def generate_image_nvidia(prompt: str) -> bytes:
-    if not NVIDIA_API_KEY:
-        raise Exception("NVIDIA_API_KEY is not set in Environment Variables.")
-    
-    invoke_url = "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-dev"
-    headers = {
-        "Authorization": f"Bearer {NVIDIA_API_KEY}",
-        "Accept": "application/json"
-    }
-    payload = {
-        "prompt": prompt,
-        "mode": "base",
-        "cfg_scale": 3.5,
-        "width": 1024,
-        "height": 1024,
-        "seed": 0,
-        "steps": 50
-    }
-    
-    def _request():
-        response = requests.post(invoke_url, headers=headers, json=payload, timeout=120)
-        if response.status_code != 200:
-            raise Exception(f"NVIDIA API Error: {response.status_code} - {response.text}")
-        return base64.b64decode(response.json()['artifacts'][0]['base64'])
+# ================= موتور قدرتمند ساخت عکس (Hugging Face FLUX) =================
+async def generate_image_hf(prompt: str) -> bytes:
+    if not HF_TOKEN:
+        raise Exception("HUGGINGFACE_TOKEN is missing in Environment Variables!")
         
-    return await asyncio.to_thread(_request)
-
-async def edit_image_nvidia(prompt: str, image_bytes: bytes) -> bytes:
-    if not NVIDIA_API_KEY:
-        raise Exception("NVIDIA_API_KEY is not set in Environment Variables.")
-        
-    invoke_url = "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.2-klein-4b"
-    headers = {
-        "Authorization": f"Bearer {NVIDIA_API_KEY}",
-        "Accept": "application/json"
-    }
+    API_URL = "https://api-inference.huggingface.co/models/black-forest-labs/FLUX.1-schnell"
+    headers = {"Authorization": f"Bearer {HF_TOKEN}"}
+    payload = {"inputs": prompt, "parameters": {"width": 1024, "height": 1024}}
     
-    image_b64 = base64.b64encode(image_bytes).decode()
-    payload = {
-        "prompt": prompt,
-        "image": f"data:image/jpeg;base64,{image_b64}",
-        "mode": "canny",
-        "strength": 0.85,
-        "cfg_scale": 3.5,
-        "width": 1024,
-        "height": 1024
-    }
-    
-    def _request():
-        response = requests.post(invoke_url, headers=headers, json=payload, timeout=120)
-        if response.status_code != 200:
-            raise Exception(f"NVIDIA API Error: {response.status_code} - {response.text}")
-        return base64.b64decode(response.json()['artifacts'][0]['base64'])
-        
-    return await asyncio.to_thread(_request)
+    async with aiohttp.ClientSession() as session:
+        for attempt in range(5):
+            try:
+                async with session.post(API_URL, headers=headers, json=payload, timeout=120) as response:
+                    if response.status == 200:
+                        return await response.read()
+                    elif response.status == 503:
+                        print("Hugging Face Model is loading... waiting 10s")
+                        await asyncio.sleep(10)
+                    else:
+                        error_text = await response.text()
+                        print(f"HF API Error {response.status}: {error_text}")
+                        await asyncio.sleep(5)
+            except Exception as e:
+                print(f"HF Attempt {attempt+1} error: {e}")
+                await asyncio.sleep(5)
+                
+    raise Exception("ساخت عکس با هوش مصنوعی با خطا مواجه شد. لطفا دوباره تلاش کنید.")
 
 # ================= توابع پردازش تصویر =================
 async def handle_image_creation(m: Message, prompt: str):
-    await m.answer("⏳ در حال طراحی عکس با موتور حرفه‌ای NVIDIA Flux...")
+    await m.answer("⏳ در حال طراحی عکس با موتور حرفه‌ای Hugging Face FLUX (ممکن است تا ۱ دقیقه طول بکشد)...")
     try:
+        # ۱. ترجمه دقیق به انگلیسی برای مدل FLUX
         enhance_resp = await client.chat.completions.create(
             model="openai/gpt-oss-120b",
             messages=[
@@ -161,27 +132,40 @@ async def handle_image_creation(m: Message, prompt: str):
             temperature=0.4, max_tokens=100,
         )
         enhanced_prompt = enhance_resp.choices[0].message.content.strip().replace('"', '').replace("'", "")
+        print(f"Original: {prompt} | Translated: {enhanced_prompt}")
         
-        img_bytes = await generate_image_nvidia(enhanced_prompt)
+        # ۲. ساخت عکس با Hugging Face
+        img_bytes = await generate_image_hf(enhanced_prompt)
         img_path = f"/tmp/generated_{m.from_user.id}.jpg"
         with open(img_path, "wb") as f:
             f.write(img_bytes)
             
-        await m.answer_photo(photo=FSInputFile(img_path), caption=f"🎨 **عکس ساخته شد (NVIDIA Flux):**\n{prompt}")
+        await m.answer_photo(photo=FSInputFile(img_path), caption=f"🎨 **عکس ساخته شد (NVIDIA/HuggingFace):**\n{prompt}")
     except Exception as e:
         await m.answer(f"خطا در ساخت عکس:\n{str(e)}")
 
 async def handle_image_edit(m: Message, prompt: str, image_bytes: bytes):
-    await m.answer("🎨 در حال ادیت عکس با هوش مصنوعی NVIDIA...")
+    await m.answer("🎨 در حال تحلیل و ادیت عکس شما...")
     try:
-        enhanced_prompt = f"Edit this image: {prompt}. Keep the original style and background."
+        base64_image = base64.b64encode(image_bytes).decode('utf-8')
         
-        img_bytes = await edit_image_nvidia(enhanced_prompt, image_bytes)
+        # ۱. هوش مصنوعی عکس رو می‌بینه، تغییر رو اعمال می‌کنه و پرامپت جدید می‌سازه
+        resp = await client.chat.completions.create(
+            model="qwen/qwen3.8-27b", 
+            messages=[{"role": "user", "content": [
+                {"type": "text", "text": f"You are an expert photo editor. Analyze this image carefully. The user wants to edit it with this request: '{prompt}'. Generate a highly detailed English text-to-image prompt that recreates the image perfectly but with the requested edits applied. Output ONLY the final English prompt."},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
+            ]}], max_tokens=300,
+        )
+        new_prompt = resp.choices[0].message.content.strip().replace('"', '').replace("'", "")
+        
+        # ۲. ساخت عکس جدید با پرامپت ادیت شده
+        img_bytes = await generate_image_hf(new_prompt)
         img_path = f"/tmp/edited_{m.from_user.id}.jpg"
         with open(img_path, "wb") as f:
             f.write(img_bytes)
             
-        await m.answer_photo(photo=FSInputFile(img_path), caption=f"✨ **عکس ادیت شد (NVIDIA Flux):**\n{prompt}")
+        await m.answer_photo(photo=FSInputFile(img_path), caption=f"✨ **عکس با موفقیت ادیت شد:**\n{prompt}")
     except Exception as e:
         await m.answer(f"خطا در ادیت عکس:\n{str(e)}")
 
@@ -254,7 +238,7 @@ async def handle_photo(m: Message):
                 await handle_image_creation(m, caption)
             else:
                 resp = await client.chat.completions.create(
-                    model="openai/gpt-oss-120b", 
+                    model="qwen/qwen3.8-27b", 
                     messages=[{"role": "user", "content": [
                         {"type": "text", "text": "این عکس رو به فارسی تحلیل کن. توش چیه؟"},
                         {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
