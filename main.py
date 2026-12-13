@@ -164,16 +164,25 @@ async def handle_photo(m: Message):
                 encoded_prompt = urllib.parse.quote(new_prompt)
                 image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=flux&width=1024&height=1024"
                 
-                async with aiohttp.ClientSession() as session:
-                    async with session.get(image_url, timeout=90) as img_resp:
-                        if img_resp.status == 200:
-                            img_data = await img_resp.read()
-                            img_path = f"/tmp/edited_{m.from_user.id}.jpg"
-                            with open(img_path, "wb") as f:
-                                f.write(img_data)
-                            await m.answer_photo(photo=FSInputFile(img_path), caption="✨ این هم نسخه ادیت شده عکس شما!")
-                        else:
-                            await m.answer("خطا در دریافت عکس ادیت شده.")
+                # تلاش برای دانلود با ۵ بار تلاش مجدد
+                success = False
+                for attempt in range(5):
+                    try:
+                        async with aiohttp.ClientSession() as session:
+                            async with session.get(image_url, timeout=120) as img_resp:
+                                if img_resp.status == 200:
+                                    img_data = await img_resp.read()
+                                    img_path = f"/tmp/edited_{m.from_user.id}.jpg"
+                                    with open(img_path, "wb") as f:
+                                        f.write(img_data)
+                                    await m.answer_photo(photo=FSInputFile(img_path), caption="✨ این هم نسخه ادیت شده عکس شما!")
+                                    success = True
+                                    break
+                    except Exception: pass
+                    await asyncio.sleep(3)
+                
+                if not success:
+                    await m.answer("متاسفانه سرور ادیت الان شلوغه. دوباره تلاش کن.")
             else:
                 resp = await client.chat.completions.create(
                     model="qwen/qwen3.8-27b", 
@@ -196,8 +205,14 @@ async def handle_text(m: Message, state: FSMContext):
     uid = m.from_user.id
     text = m.text
     
-    # ساخت عکس با پرامپت حرفه‌ای
-    if ("عکس" in text or "تصویر" in text) and ("بساز" in text or "بکش" in text or "تولید" in text):
+    # تشخیص هوشمند ساخت عکس (حتی اگر کلمه بساز هم نباشه)
+    is_image_request = False
+    if "عکس" in text or "تصویر" in text:
+        # اگر کاربر ریپلای نکرده باشه رو عکس، یعنی میخواد عکس بسازه
+        if not m.reply_to_message:
+            is_image_request = True
+
+    if is_image_request:
         async with ChatActionSender.upload_photo(bot=bot, chat_id=m.chat.id):
             prompt = text
             for word in ["عکس", "تصویر", "بساز", "بکش", "تولید", "برام", "خودت", "یه", "یک"]:
@@ -205,40 +220,35 @@ async def handle_text(m: Message, state: FSMContext):
             prompt = prompt.strip()
             
             if not prompt:
-                return await m.answer("لطفاً موضوع عکس را هم بنویسید. مثلاً: «عکس بساز از یک گربه با لباس قرمز»")
+                return await m.answer("لطفاً موضوع عکس را هم بنویسید. مثلاً: «عکس گربه با لباس قرمز»")
             
             await m.answer("⏳ در حال طراحی عکس (ممکن است تا ۱ دقیقه طول بکشد)...")
             
             try:
-                # ۱. ترجمه دقیق به انگلیسی (بدون تغییر کلیات)
                 enhance_resp = await client.chat.completions.create(
                     model="openai/gpt-oss-120b",
                     messages=[
                         {"role": "system", "content": "You are an AI image prompt generator. Translate the user's request into English. Describe the subject accurately and literally. Do not change the subject. Output ONLY the English prompt, no quotes, no extra text."},
                         {"role": "user", "content": prompt}
                     ],
-                    temperature=0.3,
-                    max_tokens=100,
+                    temperature=0.3, max_tokens=100,
                 )
                 enhanced_prompt = enhance_resp.choices[0].message.content.strip().replace('"', '').replace("'", "")
                 
-                # ۲. ساخت لینک
                 encoded_prompt = urllib.parse.quote(enhanced_prompt)
-                # اضافه کردن سایز و حذف پارامتر enhance مخرب
                 image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=flux&width=1024&height=1024"
                 
-                # ۳. دانلود با ۳ بار تلاش مجدد
+                # تلاش ۵ باره برای دریافت عکس
                 success = False
-                for attempt in range(3):
+                for attempt in range(5):
                     try:
                         async with aiohttp.ClientSession() as session:
-                            async with session.get(image_url, timeout=90) as img_resp:
+                            async with session.get(image_url, timeout=120) as img_resp:
                                 if img_resp.status == 200:
                                     img_data = await img_resp.read()
                                     img_path = f"/tmp/generated_{uid}.jpg"
                                     with open(img_path, "wb") as f:
                                         f.write(img_data)
-                                    
                                     await m.answer_photo(photo=FSInputFile(img_path), caption=f"🎨 **عکس ساخته شد:**\n{prompt}")
                                     success = True
                                     break
@@ -246,10 +256,10 @@ async def handle_text(m: Message, state: FSMContext):
                                     print(f"Attempt {attempt+1} failed with status {img_resp.status}")
                     except Exception as e:
                         print(f"Attempt {attempt+1} error: {e}")
-                    await asyncio.sleep(2) # صبر قبل از تلاش مجدد
+                    await asyncio.sleep(3) 
                 
                 if not success:
-                    await m.answer("متاسفانه سرور عکس‌ساز الان شلوغ است و پاسخ نداد. لطفا ۱ دقیقه دیگر دوباره تلاش کن.")
+                    await m.answer("متاسفانه سرور عکس‌ساز الان شلوغ است. لطفا ۱ دقیقه دیگر دوباره تلاش کن.")
                     
             except Exception as e:
                 await m.answer(f"خطا در ساخت عکس:\n{str(e)}")
