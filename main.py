@@ -162,7 +162,7 @@ async def handle_photo(m: Message):
                 )
                 new_prompt = resp.choices[0].message.content.strip()
                 encoded_prompt = urllib.parse.quote(new_prompt)
-                image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&enhance=true"
+                image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=flux&enhance=true"
                 await m.answer_photo(photo=image_url, caption="✨ این هم نسخه ادیت شده عکس شما!")
             else:
                 resp = await client.chat.completions.create(
@@ -186,16 +186,36 @@ async def handle_text(m: Message, state: FSMContext):
     uid = m.from_user.id
     text = m.text
     
-    # هوشمندسازی ساخت عکس
+    # ساخت عکس با پرامپت حرفه‌ای (مثل چت‌جی‌پی‌تی)
     if ("عکس" in text or "تصویر" in text) and ("بساز" in text or "بکش" in text or "تولید" in text):
         async with ChatActionSender.upload_photo(bot=bot, chat_id=m.chat.id):
             prompt = text.replace("عکس", "").replace("تصویر", "").replace("بساز", "").replace("بکش", "").replace("برام", "").replace("خودت", "").replace("یه", "").strip()
             if not prompt:
                 return await m.answer("لطفاً موضوع عکس را هم بنویسید. مثلاً: «عکس بساز از یک گربه با لباس قرمز»")
             
-            encoded_prompt = urllib.parse.quote(prompt)
-            image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&enhance=true"
-            await m.answer_photo(photo=image_url, caption=f"🎨 **عکس ساخته شد:**\n{prompt}")
+            await m.answer("⏳ در حال طراحی و جزئیات‌دهی به پرامپت شما...")
+            
+            try:
+                # ۱. هوش مصنوعی پرامپت فارسی رو به انگلیسی ترجمه و با جزئیات حرفه‌ای پر میکنه
+                enhance_resp = await client.chat.completions.create(
+                    model="openai/gpt-oss-120b",
+                    messages=[
+                        {"role": "system", "content": "You are an expert AI image prompt engineer. Translate the user's Persian request into a highly detailed English prompt for an image generator. Add details about lighting, camera angle, 4k resolution, photorealistic or artistic style as appropriate. Output ONLY the final English prompt, nothing else."},
+                        {"role": "user", "content": prompt}
+                    ],
+                    temperature=0.7,
+                    max_tokens=150,
+                )
+                enhanced_prompt = enhance_resp.choices[0].message.content.strip()
+                print(f"Original: {prompt} | Enhanced: {enhanced_prompt}")
+                
+                # ۲. ارسال پرامپت قوی به Pollinations با مدل Flux (کیفیت بالا)
+                encoded_prompt = urllib.parse.quote(enhanced_prompt)
+                image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=flux&enhance=true"
+                
+                await m.answer_photo(photo=image_url, caption=f"🎨 **عکس ساخته شد:**\n{prompt}")
+            except Exception as e:
+                await m.answer(f"خطا در ساخت عکس:\n{str(e)}")
         return
 
     await process_text(m, text)
@@ -255,10 +275,8 @@ async def process_text(m: Message, text: str):
         messages = [{"role": "system", "content": combined_system}] + history
 
         try:
-            # ۱. ارسال پیام اولیه ...Thinking
             bot_msg = await m.answer("...Thinking")
             
-            # ۲. درخواست استریم از هوش مصنوعی
             stream = await client.chat.completions.create(
                 model="openai/gpt-oss-120b", 
                 messages=messages, 
@@ -270,11 +288,9 @@ async def process_text(m: Message, text: str):
             full_text = ""
             last_edit_time = time.time()
             
-            # ۳. دریافت کلمه به کلمه و ویرایش پیام
             async for chunk in stream:
                 if chunk.choices[0].delta.content:
                     full_text += chunk.choices[0].delta.content
-                    # هر ۱ ثانیه متن رو آپدیت میکنیم تا تلگرام بلاک نشه
                     if time.time() - last_edit_time > 1.0:
                         try:
                             await bot_msg.edit_text(full_text + " ✍️")
@@ -282,7 +298,6 @@ async def process_text(m: Message, text: str):
                             pass
                         last_edit_time = time.time()
             
-            # ۴. پیام نهایی
             if not full_text.strip(): 
                 full_text = "متاسفانه الان متوجه نشدم، میشه دقیق‌تر بپرسی؟ 🙏"
                 
@@ -296,7 +311,6 @@ async def process_text(m: Message, text: str):
             try: await save_msg(uid, "assistant", full_text)
             except: pass
 
-            # ارسال ویس
             if any(w in text for w in ["ویس", "صدا", "بخون"]):
                 async with ChatActionSender.record_voice(bot=bot, chat_id=m.chat.id):
                     try:
