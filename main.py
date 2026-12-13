@@ -103,15 +103,14 @@ async def process_image_edit(m: Message, base64_image: str, edit_request: str):
         
         seed = random.randint(1, 999999)
         encoded_prompt = urllib.parse.quote(new_prompt)
-        # استفاده از مدل turbo برای سرعت و پایداری بیشتر + هدر User-Agent
-        image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=turbo&width=1024&height=1024&seed={seed}"
+        # سبک‌سازی درخواست برای موفقیت بیشتر
+        image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&seed={seed}"
         
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
         success = False
-        for attempt in range(5):
+        for attempt in range(6): # افزایش به ۶ بار تلاش
             try:
-                async with aiohttp.ClientSession(headers=headers) as session:
-                    async with session.get(image_url, timeout=120) as img_resp:
+                async with aiohttp.ClientSession() as session:
+                    async with session.get(image_url, timeout=90) as img_resp:
                         if img_resp.status == 200:
                             img_data = await img_resp.read()
                             img_path = f"/tmp/edited_{m.from_user.id}.jpg"
@@ -121,7 +120,7 @@ async def process_image_edit(m: Message, base64_image: str, edit_request: str):
                             success = True
                             break
             except Exception as e: print(f"Edit Attempt {attempt+1} error: {e}")
-            await asyncio.sleep(3)
+            await asyncio.sleep(4) # صبر بیشتر بین تلاش‌ها
             
         if not success:
             await m.answer("متاسفانه سرور ادیت الان شلوغه. دوباره تلاش کن.")
@@ -232,7 +231,7 @@ async def handle_text(m: Message, state: FSMContext):
     if is_image_request:
         async with ChatActionSender.upload_photo(bot=bot, chat_id=m.chat.id):
             prompt = text
-            for word in ["عکس", "تصویر", "بساز", "بکش", "تولید", "برام", "خودت", "یه", "یک"]:
+            for word in ["عکس", "تصویر", "بساز", "بکش", "تولید", "برام", "خودت", "یه", "یک", "درست", "کنه"]:
                 prompt = prompt.replace(word, "")
             prompt = prompt.strip()
             
@@ -254,15 +253,14 @@ async def handle_text(m: Message, state: FSMContext):
                 
                 seed = random.randint(1, 999999)
                 encoded_prompt = urllib.parse.quote(enhanced_prompt)
-                # تغییر مدل به turbo برای سرعت و پایداری بالاتر
-                image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=turbo&width=1024&height=1024&seed={seed}"
+                # ساده‌ترین حالت لینک برای جلوگیری از خطای سرور
+                image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&seed={seed}"
                 
-                headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
                 success = False
-                for attempt in range(5):
+                for attempt in range(6): # ۶ بار تلاش
                     try:
-                        async with aiohttp.ClientSession(headers=headers) as session:
-                            async with session.get(image_url, timeout=120) as img_resp:
+                        async with aiohttp.ClientSession() as session:
+                            async with session.get(image_url, timeout=90) as img_resp:
                                 if img_resp.status == 200:
                                     img_data = await img_resp.read()
                                     img_path = f"/tmp/generated_{uid}.jpg"
@@ -275,7 +273,7 @@ async def handle_text(m: Message, state: FSMContext):
                                     print(f"Attempt {attempt+1} failed with status {img_resp.status}")
                     except Exception as e:
                         print(f"Attempt {attempt+1} error: {e}")
-                    await asyncio.sleep(3) 
+                    await asyncio.sleep(4) 
                 
                 if not success:
                     await m.answer("متاسفانه سرور عکس‌ساز الان شلوغ است. لطفا ۱ دقیقه دیگر دوباره تلاش کن.")
