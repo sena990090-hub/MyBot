@@ -162,10 +162,10 @@ async def handle_photo(m: Message):
                 )
                 new_prompt = resp.choices[0].message.content.strip()
                 encoded_prompt = urllib.parse.quote(new_prompt)
-                image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=flux"
+                image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=flux&width=1024&height=1024"
                 
                 async with aiohttp.ClientSession() as session:
-                    async with session.get(image_url, timeout=60) as img_resp:
+                    async with session.get(image_url, timeout=90) as img_resp:
                         if img_resp.status == 200:
                             img_data = await img_resp.read()
                             img_path = f"/tmp/edited_{m.from_user.id}.jpg"
@@ -199,7 +199,6 @@ async def handle_text(m: Message, state: FSMContext):
     # ساخت عکس با پرامپت حرفه‌ای
     if ("عکس" in text or "تصویر" in text) and ("بساز" in text or "بکش" in text or "تولید" in text):
         async with ChatActionSender.upload_photo(bot=bot, chat_id=m.chat.id):
-            # استخراج دقیق تر پرامپت
             prompt = text
             for word in ["عکس", "تصویر", "بساز", "بکش", "تولید", "برام", "خودت", "یه", "یک"]:
                 prompt = prompt.replace(word, "")
@@ -208,39 +207,50 @@ async def handle_text(m: Message, state: FSMContext):
             if not prompt:
                 return await m.answer("لطفاً موضوع عکس را هم بنویسید. مثلاً: «عکس بساز از یک گربه با لباس قرمز»")
             
-            await m.answer("⏳ در حال طراحی عکس...")
+            await m.answer("⏳ در حال طراحی عکس (ممکن است تا ۱ دقیقه طول بکشد)...")
             
             try:
-                # ۱. ترجمه دقیق به انگلیسی
+                # ۱. ترجمه دقیق به انگلیسی (بدون تغییر کلیات)
                 enhance_resp = await client.chat.completions.create(
                     model="openai/gpt-oss-120b",
                     messages=[
-                        {"role": "system", "content": "You are an AI image prompt generator. Translate the user's Persian request into a highly detailed English prompt. Describe the subject accurately. Do not add abstract styles unless requested. Output ONLY the English prompt."},
+                        {"role": "system", "content": "You are an AI image prompt generator. Translate the user's request into English. Describe the subject accurately and literally. Do not change the subject. Output ONLY the English prompt, no quotes, no extra text."},
                         {"role": "user", "content": prompt}
                     ],
                     temperature=0.3,
                     max_tokens=100,
                 )
-                enhanced_prompt = enhance_resp.choices[0].message.content.strip()
+                enhanced_prompt = enhance_resp.choices[0].message.content.strip().replace('"', '').replace("'", "")
                 
-                # ۲. ساخت لینک با مدل Flux (بدون enhance)
+                # ۲. ساخت لینک
                 encoded_prompt = urllib.parse.quote(enhanced_prompt)
-                image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=flux"
+                # اضافه کردن سایز و حذف پارامتر enhance مخرب
+                image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=flux&width=1024&height=1024"
                 
-                # ۳. دانلود عکس در سرور
-                async with aiohttp.ClientSession() as session:
-                    async with session.get(image_url, timeout=60) as img_resp:
-                        if img_resp.status == 200:
-                            img_data = await img_resp.read()
-                            img_path = f"/tmp/generated_{uid}.jpg"
-                            with open(img_path, "wb") as f:
-                                f.write(img_data)
-                            
-                            await m.answer_photo(photo=FSInputFile(img_path), caption=f"🎨 **عکس ساخته شد:**\n{prompt}")
-                        else:
-                            await m.answer("متاسفانه سرور عکس‌ساز پاسخ نداد. دوباره تلاش کن.")
-            except asyncio.TimeoutError:
-                await m.answer("ساخت عکس طول کشید و کنسل شد. لطفا دوباره امتحان کن.")
+                # ۳. دانلود با ۳ بار تلاش مجدد
+                success = False
+                for attempt in range(3):
+                    try:
+                        async with aiohttp.ClientSession() as session:
+                            async with session.get(image_url, timeout=90) as img_resp:
+                                if img_resp.status == 200:
+                                    img_data = await img_resp.read()
+                                    img_path = f"/tmp/generated_{uid}.jpg"
+                                    with open(img_path, "wb") as f:
+                                        f.write(img_data)
+                                    
+                                    await m.answer_photo(photo=FSInputFile(img_path), caption=f"🎨 **عکس ساخته شد:**\n{prompt}")
+                                    success = True
+                                    break
+                                else:
+                                    print(f"Attempt {attempt+1} failed with status {img_resp.status}")
+                    except Exception as e:
+                        print(f"Attempt {attempt+1} error: {e}")
+                    await asyncio.sleep(2) # صبر قبل از تلاش مجدد
+                
+                if not success:
+                    await m.answer("متاسفانه سرور عکس‌ساز الان شلوغ است و پاسخ نداد. لطفا ۱ دقیقه دیگر دوباره تلاش کن.")
+                    
             except Exception as e:
                 await m.answer(f"خطا در ساخت عکس:\n{str(e)}")
         return
