@@ -255,8 +255,8 @@ async def process_text(m: Message, text: str):
         messages = [{"role": "system", "content": combined_system}] + history
 
         try:
-            # ۱. ارسال پیام اولیه Thinking
-            bot_msg = await m.answer("Thinking")
+            # ۱. ارسال پیام اولیه ...Thinking
+            bot_msg = await m.answer("...Thinking")
             
             # ۲. درخواست استریم از هوش مصنوعی
             stream = await client.chat.completions.create(
