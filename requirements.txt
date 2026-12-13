@@ -3,8 +3,7 @@ openai
 python-dotenv
 aiohttp
 upstash-redis
-certifi
 edge-tts
 pydub
 imageio-ffmpeg
-audioop-lts
+requests
