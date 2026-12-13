@@ -162,9 +162,8 @@ async def handle_photo(m: Message):
                 )
                 new_prompt = resp.choices[0].message.content.strip()
                 encoded_prompt = urllib.parse.quote(new_prompt)
-                image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&enhance=true"
+                image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=flux"
                 
-                # دانلود عکس به جای ارسال لینک
                 async with aiohttp.ClientSession() as session:
                     async with session.get(image_url, timeout=60) as img_resp:
                         if img_resp.status == 200:
@@ -200,30 +199,35 @@ async def handle_text(m: Message, state: FSMContext):
     # ساخت عکس با پرامپت حرفه‌ای
     if ("عکس" in text or "تصویر" in text) and ("بساز" in text or "بکش" in text or "تولید" in text):
         async with ChatActionSender.upload_photo(bot=bot, chat_id=m.chat.id):
-            prompt = text.replace("عکس", "").replace("تصویر", "").replace("بساز", "").replace("بکش", "").replace("برام", "").replace("خودت", "").replace("یه", "").strip()
+            # استخراج دقیق تر پرامپت
+            prompt = text
+            for word in ["عکس", "تصویر", "بساز", "بکش", "تولید", "برام", "خودت", "یه", "یک"]:
+                prompt = prompt.replace(word, "")
+            prompt = prompt.strip()
+            
             if not prompt:
                 return await m.answer("لطفاً موضوع عکس را هم بنویسید. مثلاً: «عکس بساز از یک گربه با لباس قرمز»")
             
-            await m.answer("⏳ در حال طراحی و جزئیات‌دهی به پرامپت شما...")
+            await m.answer("⏳ در حال طراحی عکس...")
             
             try:
-                # ۱. هوش مصنوعی پرامپت رو غنی می‌کنه
+                # ۱. ترجمه دقیق به انگلیسی
                 enhance_resp = await client.chat.completions.create(
                     model="openai/gpt-oss-120b",
                     messages=[
-                        {"role": "system", "content": "You are an expert AI image prompt engineer. Translate the user's Persian request into a highly detailed English prompt for an image generator. Add details about lighting, camera angle, 4k resolution, photorealistic or artistic style as appropriate. Output ONLY the final English prompt, nothing else."},
+                        {"role": "system", "content": "You are an AI image prompt generator. Translate the user's Persian request into a highly detailed English prompt. Describe the subject accurately. Do not add abstract styles unless requested. Output ONLY the English prompt."},
                         {"role": "user", "content": prompt}
                     ],
-                    temperature=0.7,
-                    max_tokens=150,
+                    temperature=0.3,
+                    max_tokens=100,
                 )
                 enhanced_prompt = enhance_resp.choices[0].message.content.strip()
                 
-                # ۲. ساخت لینک
+                # ۲. ساخت لینک با مدل Flux (بدون enhance)
                 encoded_prompt = urllib.parse.quote(enhanced_prompt)
-                image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&enhance=true"
+                image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=flux"
                 
-                # ۳. دانلود عکس در سرور (تا تلگرام کرش نکنه)
+                # ۳. دانلود عکس در سرور
                 async with aiohttp.ClientSession() as session:
                     async with session.get(image_url, timeout=60) as img_resp:
                         if img_resp.status == 200:
