@@ -6,7 +6,7 @@ from aiogram.enums import ParseMode, ChatAction
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.utils.chat_action import ChatActionSender # <--- ابزار جدید برای حالت تایپ
+from aiogram.utils.chat_action import ChatActionSender
 from openai import AsyncOpenAI
 from aiohttp import web
 import edge_tts
@@ -143,7 +143,6 @@ async def process_broadcast(m: Message, state: FSMContext):
 # ================= پردازش عکس =================
 @dp.message(F.photo)
 async def handle_photo(m: Message):
-    # اینجا از ChatActionSender استفاده می‌کنیم تا تا وقتی عکس پردازش میشه، تایپینگ قطع نشه
     async with ChatActionSender.typing(bot=bot, chat_id=m.chat.id):
         try:
             file = await bot.get_file(m.photo[-1].file_id)
@@ -189,7 +188,6 @@ async def handle_text(m: Message, state: FSMContext):
     
     # هوشمندسازی ساخت عکس
     if ("عکس" in text or "تصویر" in text) and ("بساز" in text or "بکش" in text or "تولید" in text):
-        # نشون دادن حالت در حال آپلود عکس
         async with ChatActionSender.upload_photo(bot=bot, chat_id=m.chat.id):
             prompt = text.replace("عکس", "").replace("تصویر", "").replace("بساز", "").replace("بکش", "").replace("برام", "").replace("خودت", "").replace("یه", "").strip()
             if not prompt:
@@ -205,7 +203,7 @@ async def handle_text(m: Message, state: FSMContext):
 async def process_text(m: Message, text: str):
     uid = m.from_user.id
 
-    # استفاده از ChatActionSender برای کل فرآیند پردازش متن
+    # استفاده از ChatActionSender برای کل فرآیند
     async with ChatActionSender.typing(bot=bot, chat_id=m.chat.id):
         if "هوا" in text:
             words = text.replace("هوا", "").replace("چطوره", "").replace("؟", "").strip().split()
@@ -258,31 +256,55 @@ async def process_text(m: Message, text: str):
         messages = [{"role": "system", "content": combined_system}] + history
 
         try:
-            resp = await client.chat.completions.create(
+            # ۱. ارسال پیام اولیه "در حال فکر کردن..."
+            bot_msg = await m.answer("🤔 در حال فکر کردن...")
+            
+            # ۲. درخواست استریم از هوش مصنوعی
+            stream = await client.chat.completions.create(
                 model="openai/gpt-oss-120b", 
-                messages=messages, temperature=0.7, max_tokens=300,
+                messages=messages, 
+                temperature=0.7, 
+                max_tokens=300,
+                stream=True
             )
-            answer = resp.choices[0].message.content
-            if not answer or not answer.strip(): answer = "متاسفانه الان متوجه نشدم، میشه دقیق‌تر بپرسی؟ 🙏"
-            else: answer = answer.strip()
+            
+            full_text = ""
+            last_edit_time = time.time()
+            
+            # ۳. دریافت کلمه به کلمه و ویرایش پیام
+            async for chunk in stream:
+                if chunk.choices[0].delta.content:
+                    full_text += chunk.choices[0].delta.content
+                    # هر ۱ ثانیه متن رو آپدیت میکنیم تا تلگرام بلاک نشه
+                    if time.time() - last_edit_time > 1.0:
+                        try:
+                            await bot_msg.edit_text(full_text + " ✍️")
+                        except Exception:
+                            pass
+                        last_edit_time = time.time()
+            
+            # ۴. پیام نهایی
+            if not full_text.strip(): 
+                full_text = "متاسفانه الان متوجه نشدم، میشه دقیق‌تر بپرسی؟ 🙏"
                 
-            name_match = re.search(r'\[SET_NAME:\s*(.*?)\]', answer)
+            name_match = re.search(r'\[SET_NAME:\s*(.*?)\]', full_text)
             if name_match:
                 await set_bot_name(uid, name_match.group(1).strip())
-                answer = re.sub(r'\[SET_NAME:.*?\]', '', answer).strip()
+                full_text = re.sub(r'\[SET_NAME:.*?\]', '', full_text).strip()
 
-            try: await save_msg(uid, "assistant", answer)
+            await bot_msg.edit_text(full_text)
+            
+            try: await save_msg(uid, "assistant", full_text)
             except: pass
 
             # ارسال ویس
             if any(w in text for w in ["ویس", "صدا", "بخون"]):
-                # تغییر وضعیت به در حال ضبط ویس
                 async with ChatActionSender.record_voice(bot=bot, chat_id=m.chat.id):
                     try:
                         voice_model = "fa-IR-FaridNeural"
                         if any(w in text for w in ["زن", "دختر", "زنانه", "دخترونه", "مامان"]):
                             voice_model = "fa-IR-DilaraNeural"
-                        communicate = edge_tts.Communicate(answer, voice_model)
+                        communicate = edge_tts.Communicate(full_text, voice_model)
                         mp3_path = f"/tmp/voice_{uid}.mp3"
                         await communicate.save(mp3_path)
                         ogg_path = f"/tmp/voice_{uid}.ogg"
@@ -291,8 +313,7 @@ async def process_text(m: Message, text: str):
                         await m.answer_voice(FSInputFile(ogg_path), caption="🎙 این هم ویس درخواستی شما!")
                         return
                     except Exception as e: print(f"TTS Error: {e}")
-                    
-            await m.answer(answer)
+
         except Exception as e:
             await m.answer(f"خطای هوش مصنوعی:\n{str(e)}")
 
