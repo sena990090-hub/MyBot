@@ -6,6 +6,7 @@ from aiogram.enums import ParseMode, ChatAction
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
+from aiogram.utils.chat_action import ChatActionSender # <--- ابزار جدید برای حالت تایپ
 from openai import AsyncOpenAI
 from aiohttp import web
 import edge_tts
@@ -142,38 +143,39 @@ async def process_broadcast(m: Message, state: FSMContext):
 # ================= پردازش عکس =================
 @dp.message(F.photo)
 async def handle_photo(m: Message):
-    await bot.send_chat_action(m.chat.id, ChatAction.TYPING)
-    try:
-        file = await bot.get_file(m.photo[-1].file_id)
-        file_path = f"/tmp/{m.photo[-1].file_id}.jpg"
-        await bot.download_file(file.file_path, file_path)
-        with open(file_path, "rb") as f:
-            base64_image = base64.b64encode(f.read()).decode('utf-8')
-        caption = m.caption or ""
-        if "ادیت" in caption or "تغییر" in caption:
-            await m.answer("🎨 در حال ادیت عکس شما...")
-            resp = await client.chat.completions.create(
-                model="qwen/qwen3.8-27b", 
-                messages=[{"role": "user", "content": [
-                    {"type": "text", "text": f"این عکس رو دقیق توصیف کن. سپس این تغییر را اعمال کن: '{caption}'. خروجی فقط یک پرامپت انگلیسی دقیق برای تولید عکس جدید باشد."},
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
-                ]}], max_tokens=300,
-            )
-            new_prompt = resp.choices[0].message.content.strip()
-            encoded_prompt = urllib.parse.quote(new_prompt)
-            image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&enhance=true"
-            await m.answer_photo(photo=image_url, caption="✨ این هم نسخه ادیت شده عکس شما!")
-        else:
-            resp = await client.chat.completions.create(
-                model="qwen/qwen3.8-27b", 
-                messages=[{"role": "user", "content": [
-                    {"type": "text", "text": "این عکس رو به فارسی تحلیل کن. توش چیه؟"},
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
-                ]}], max_tokens=500,
-            )
-            await m.answer(resp.choices[0].message.content.strip())
-    except Exception as e:
-        await m.answer(f"خطا در پردازش عکس:\n{str(e)}")
+    # اینجا از ChatActionSender استفاده می‌کنیم تا تا وقتی عکس پردازش میشه، تایپینگ قطع نشه
+    async with ChatActionSender.typing(bot=bot, chat_id=m.chat.id):
+        try:
+            file = await bot.get_file(m.photo[-1].file_id)
+            file_path = f"/tmp/{m.photo[-1].file_id}.jpg"
+            await bot.download_file(file.file_path, file_path)
+            with open(file_path, "rb") as f:
+                base64_image = base64.b64encode(f.read()).decode('utf-8')
+            caption = m.caption or ""
+            if "ادیت" in caption or "تغییر" in caption:
+                await m.answer("🎨 در حال ادیت عکس شما...")
+                resp = await client.chat.completions.create(
+                    model="qwen/qwen3.8-27b", 
+                    messages=[{"role": "user", "content": [
+                        {"type": "text", "text": f"این عکس رو دقیق توصیف کن. سپس این تغییر را اعمال کن: '{caption}'. خروجی فقط یک پرامپت انگلیسی دقیق برای تولید عکس جدید باشد."},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
+                    ]}], max_tokens=300,
+                )
+                new_prompt = resp.choices[0].message.content.strip()
+                encoded_prompt = urllib.parse.quote(new_prompt)
+                image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&enhance=true"
+                await m.answer_photo(photo=image_url, caption="✨ این هم نسخه ادیت شده عکس شما!")
+            else:
+                resp = await client.chat.completions.create(
+                    model="qwen/qwen3.8-27b", 
+                    messages=[{"role": "user", "content": [
+                        {"type": "text", "text": "این عکس رو به فارسی تحلیل کن. توش چیه؟"},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
+                    ]}], max_tokens=500,
+                )
+                await m.answer(resp.choices[0].message.content.strip())
+        except Exception as e:
+            await m.answer(f"خطا در پردازش عکس:\n{str(e)}")
 
 # ================= پردازش متن =================
 @dp.message(F.text)
@@ -185,132 +187,135 @@ async def handle_text(m: Message, state: FSMContext):
     uid = m.from_user.id
     text = m.text
     
-    # هوشمندسازی ساخت عکس (اگر کلمه عکس + بساز/بکش بود)
+    # هوشمندسازی ساخت عکس
     if ("عکس" in text or "تصویر" in text) and ("بساز" in text or "بکش" in text or "تولید" in text):
-        await bot.send_chat_action(m.chat.id, ChatAction.UPLOAD_PHOTO)
-        # حذف کلمات اضافی برای پیدا کردن پرامپت اصلی
-        prompt = text.replace("عکس", "").replace("تصویر", "").replace("بساز", "").replace("بکش", "").replace("برام", "").replace("خودت", "").replace("یه", "").strip()
-        
-        if not prompt:
-            return await m.answer("لطفاً موضوع عکس را هم بنویسید. مثلاً: «عکس بساز از یک گربه با لباس قرمز»")
-        
-        encoded_prompt = urllib.parse.quote(prompt)
-        image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&enhance=true"
-        await m.answer_photo(photo=image_url, caption=f"🎨 **عکس ساخته شد:**\n{prompt}")
+        # نشون دادن حالت در حال آپلود عکس
+        async with ChatActionSender.upload_photo(bot=bot, chat_id=m.chat.id):
+            prompt = text.replace("عکس", "").replace("تصویر", "").replace("بساز", "").replace("بکش", "").replace("برام", "").replace("خودت", "").replace("یه", "").strip()
+            if not prompt:
+                return await m.answer("لطفاً موضوع عکس را هم بنویسید. مثلاً: «عکس بساز از یک گربه با لباس قرمز»")
+            
+            encoded_prompt = urllib.parse.quote(prompt)
+            image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&enhance=true"
+            await m.answer_photo(photo=image_url, caption=f"🎨 **عکس ساخته شد:**\n{prompt}")
         return
 
     await process_text(m, text)
 
 async def process_text(m: Message, text: str):
     uid = m.from_user.id
-    await bot.send_chat_action(m.chat.id, ChatAction.TYPING)
 
-    if "هوا" in text:
-        words = text.replace("هوا", "").replace("چطوره", "").replace("؟", "").strip().split()
-        city = words[-1] if words else "Tehran" 
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(f"https://wttr.in/{city}?format=%C+%t+%w&lang=fa", timeout=5) as response:
-                    if response.status == 200:
-                        weather = await response.text()
-                        return await m.answer(f"🌤 **هوای {city}:**\n{weather}")
-        except: pass
-        return await m.answer("متاسفانه نتونستم اطلاعات هوای این شهر رو پیدا کنم.")
-
-    usd, gold, btc = await get_live_prices()
-    clean_query = clean_text(text)
-    if any(k in clean_query for k in ["قیمت", "چنده", "چقدر", "دلار", "طلا", "بیت", "تتر", "تومان"]):
-        if "بیت" in clean_query and btc:
-            match = re.search(r'(\d+)\s*(?:تا\s*)?(?:بیت)', clean_query)
-            qty = float(match.group(1)) if match else 1.0
-            msg = f"💰 **قیمت {qty:g} بیت کوین:**\n{btc * qty:,.2f} دلار"
-            if usd: msg += f"\n(معادل {btc * qty * usd:,.0f} تومان)"
-            return await m.answer(msg)
-        if "طلا" in clean_query and gold:
-            gram_price = gold / 31.1034768
-            match = re.search(r'(\d+)\s*(?:تا\s*)?گرم', clean_query)
-            if match or "گرم" in clean_query:
-                qty = float(match.group(1)) if match else 1.0
-                total_usd = gram_price * qty
-                msg = f"🏆 **قیمت {qty:g} گرم طلا:**\n{total_usd:,.2f} دلار"
-                if usd: msg += f"\n(معادل {total_usd * usd:,.0f} تومان)"
-                return await m.answer(msg)
-            else:
-                msg = f"🏆 **قیمت انس طلا:**\n{gold:,.2f} دلار"
-                if usd: msg += f"\n(معادل {gold * usd:,.0f} تومان)"
-                return await m.answer(msg)
-        if ("دلار" in clean_query or "تتر" in clean_query) and usd:
-            return await m.answer(f"💵 **قیمت دلار:**\n{usd:,.0f} تومان")
-
-    try:
-        await save_msg(uid, "user", text)
-        history = await get_history(uid)
-        if not history: history = [{"role": "user", "content": text}]
-    except: history = [{"role": "user", "content": text}]
-
-    custom_name = await get_bot_name(uid)
-    name_instruction = f"\n[نام فعلی تو برای این کاربر {custom_name} است. خودت را با این نام معرفی کن.]" if custom_name else ""
-    live_info = f"\n[اطلاعات لحظه‌ای: دلار={usd} تومان، انس طلا={gold} دلار، بیت‌کوین={btc} دلار]"
-    
-    combined_system = SYSTEM_PROMPT + name_instruction + live_info
-    messages = [{"role": "system", "content": combined_system}] + history
-
-    try:
-        resp = await client.chat.completions.create(
-            model="openai/gpt-oss-120b", 
-            messages=messages, temperature=0.7, max_tokens=300,
-        )
-        answer = resp.choices[0].message.content
-        if not answer or not answer.strip(): answer = "متاسفانه الان متوجه نشدم، میشه دقیق‌تر بپرسی؟ 🙏"
-        else: answer = answer.strip()
-            
-        name_match = re.search(r'\[SET_NAME:\s*(.*?)\]', answer)
-        if name_match:
-            await set_bot_name(uid, name_match.group(1).strip())
-            answer = re.sub(r'\[SET_NAME:.*?\]', '', answer).strip()
-
-        try: await save_msg(uid, "assistant", answer)
-        except: pass
-
-        if any(w in text for w in ["ویس", "صدا", "بخون"]):
-            await bot.send_chat_action(m.chat.id, ChatAction.RECORD_VOICE)
+    # استفاده از ChatActionSender برای کل فرآیند پردازش متن
+    async with ChatActionSender.typing(bot=bot, chat_id=m.chat.id):
+        if "هوا" in text:
+            words = text.replace("هوا", "").replace("چطوره", "").replace("؟", "").strip().split()
+            city = words[-1] if words else "Tehran" 
             try:
-                voice_model = "fa-IR-FaridNeural"
-                if any(w in text for w in ["زن", "دختر", "زنانه", "دخترونه", "مامان"]):
-                    voice_model = "fa-IR-DilaraNeural"
-                communicate = edge_tts.Communicate(answer, voice_model)
-                mp3_path = f"/tmp/voice_{uid}.mp3"
-                await communicate.save(mp3_path)
-                ogg_path = f"/tmp/voice_{uid}.ogg"
-                audio = AudioSegment.from_file(mp3_path, format="mp3")
-                audio.export(ogg_path, format="ogg", codec="libopus")
-                await m.answer_voice(FSInputFile(ogg_path), caption="🎙 این هم ویس درخواستی شما!")
-                return
-            except Exception as e: print(f"TTS Error: {e}")
+                async with aiohttp.ClientSession() as session:
+                    async with session.get(f"https://wttr.in/{city}?format=%C+%t+%w&lang=fa", timeout=5) as response:
+                        if response.status == 200:
+                            weather = await response.text()
+                            return await m.answer(f"🌤 **هوای {city}:**\n{weather}")
+            except: pass
+            return await m.answer("متاسفانه نتونستم اطلاعات هوای این شهر رو پیدا کنم.")
+
+        usd, gold, btc = await get_live_prices()
+        clean_query = clean_text(text)
+        if any(k in clean_query for k in ["قیمت", "چنده", "چقدر", "دلار", "طلا", "بیت", "تتر", "تومان"]):
+            if "بیت" in clean_query and btc:
+                match = re.search(r'(\d+)\s*(?:تا\s*)?(?:بیت)', clean_query)
+                qty = float(match.group(1)) if match else 1.0
+                msg = f"💰 **قیمت {qty:g} بیت کوین:**\n{btc * qty:,.2f} دلار"
+                if usd: msg += f"\n(معادل {btc * qty * usd:,.0f} تومان)"
+                return await m.answer(msg)
+            if "طلا" in clean_query and gold:
+                gram_price = gold / 31.1034768
+                match = re.search(r'(\d+)\s*(?:تا\s*)?گرم', clean_query)
+                if match or "گرم" in clean_query:
+                    qty = float(match.group(1)) if match else 1.0
+                    total_usd = gram_price * qty
+                    msg = f"🏆 **قیمت {qty:g} گرم طلا:**\n{total_usd:,.2f} دلار"
+                    if usd: msg += f"\n(معادل {total_usd * usd:,.0f} تومان)"
+                    return await m.answer(msg)
+                else:
+                    msg = f"🏆 **قیمت انس طلا:**\n{gold:,.2f} دلار"
+                    if usd: msg += f"\n(معادل {gold * usd:,.0f} تومان)"
+                    return await m.answer(msg)
+            if ("دلار" in clean_query or "تتر" in clean_query) and usd:
+                return await m.answer(f"💵 **قیمت دلار:**\n{usd:,.0f} تومان")
+
+        try:
+            await save_msg(uid, "user", text)
+            history = await get_history(uid)
+            if not history: history = [{"role": "user", "content": text}]
+        except: history = [{"role": "user", "content": text}]
+
+        custom_name = await get_bot_name(uid)
+        name_instruction = f"\n[نام فعلی تو برای این کاربر {custom_name} است. خودت را با این نام معرفی کن.]" if custom_name else ""
+        live_info = f"\n[اطلاعات لحظه‌ای: دلار={usd} تومان، انس طلا={gold} دلار، بیت‌کوین={btc} دلار]"
+        
+        combined_system = SYSTEM_PROMPT + name_instruction + live_info
+        messages = [{"role": "system", "content": combined_system}] + history
+
+        try:
+            resp = await client.chat.completions.create(
+                model="openai/gpt-oss-120b", 
+                messages=messages, temperature=0.7, max_tokens=300,
+            )
+            answer = resp.choices[0].message.content
+            if not answer or not answer.strip(): answer = "متاسفانه الان متوجه نشدم، میشه دقیق‌تر بپرسی؟ 🙏"
+            else: answer = answer.strip()
                 
-        await m.answer(answer)
-    except Exception as e:
-        await m.answer(f"خطای هوش مصنوعی:\n{str(e)}")
+            name_match = re.search(r'\[SET_NAME:\s*(.*?)\]', answer)
+            if name_match:
+                await set_bot_name(uid, name_match.group(1).strip())
+                answer = re.sub(r'\[SET_NAME:.*?\]', '', answer).strip()
+
+            try: await save_msg(uid, "assistant", answer)
+            except: pass
+
+            # ارسال ویس
+            if any(w in text for w in ["ویس", "صدا", "بخون"]):
+                # تغییر وضعیت به در حال ضبط ویس
+                async with ChatActionSender.record_voice(bot=bot, chat_id=m.chat.id):
+                    try:
+                        voice_model = "fa-IR-FaridNeural"
+                        if any(w in text for w in ["زن", "دختر", "زنانه", "دخترونه", "مامان"]):
+                            voice_model = "fa-IR-DilaraNeural"
+                        communicate = edge_tts.Communicate(answer, voice_model)
+                        mp3_path = f"/tmp/voice_{uid}.mp3"
+                        await communicate.save(mp3_path)
+                        ogg_path = f"/tmp/voice_{uid}.ogg"
+                        audio = AudioSegment.from_file(mp3_path, format="mp3")
+                        audio.export(ogg_path, format="ogg", codec="libopus")
+                        await m.answer_voice(FSInputFile(ogg_path), caption="🎙 این هم ویس درخواستی شما!")
+                        return
+                    except Exception as e: print(f"TTS Error: {e}")
+                    
+            await m.answer(answer)
+        except Exception as e:
+            await m.answer(f"خطای هوش مصنوعی:\n{str(e)}")
 
 @dp.message(F.voice)
 async def handle_voice(m: Message):
     status = await redis.get("bot_status")
     if status == "maintenance" and m.from_user.id != ADMIN_ID:
         return await m.answer("🤖 ربات در حال حاضر در حال بروزرسانی است.")
-    await bot.send_chat_action(m.chat.id, ChatAction.TYPING)
-    try:
-        file = await bot.get_file(m.voice.file_id)
-        file_path = f"/tmp/{m.voice.file_id}.ogg"
-        await bot.download_file(file.file_path, file_path)
-        with open(file_path, "rb") as f:
-            transcription = await client.audio.transcriptions.create(
-                file=(file_path, f.read()), model="whisper-large-v3-turbo",
-            )
-        text = transcription.text
-        await m.answer(f"🎙 **متن ویس شما:**\n{text}")
-        await process_text(m, text)
-    except Exception as e:
-        await m.answer(f"خطا در پردازش ویس:\n{str(e)}")
+        
+    async with ChatActionSender.typing(bot=bot, chat_id=m.chat.id):
+        try:
+            file = await bot.get_file(m.voice.file_id)
+            file_path = f"/tmp/{m.voice.file_id}.ogg"
+            await bot.download_file(file.file_path, file_path)
+            with open(file_path, "rb") as f:
+                transcription = await client.audio.transcriptions.create(
+                    file=(file_path, f.read()), model="whisper-large-v3-turbo",
+                )
+            text = transcription.text
+            await m.answer(f"🎙 **متن ویس شما:**\n{text}")
+            await process_text(m, text)
+        except Exception as e:
+            await m.answer(f"خطا در پردازش ویس:\n{str(e)}")
 
 async def main():
     port = int(os.getenv("PORT", 8080))
