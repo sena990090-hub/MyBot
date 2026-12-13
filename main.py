@@ -95,21 +95,22 @@ async def process_image_edit(m: Message, base64_image: str, edit_request: str):
         resp = await client.chat.completions.create(
             model="qwen/qwen3.8-27b", 
             messages=[{"role": "user", "content": [
-                {"type": "text", "text": f"You are an expert photo editor. Analyze this image carefully. The user wants to edit it with this request: '{edit_request}'. Generate a highly detailed English text-to-image prompt that recreates the image perfectly but with the requested edits applied. Pay attention to style, lighting, and subjects. Output ONLY the final English prompt."},
+                {"type": "text", "text": f"You are an expert photo editor. Analyze this image carefully. The user wants to edit it with this request: '{edit_request}'. Generate a highly detailed English text-to-image prompt that recreates the image perfectly but with the requested edits applied. Output ONLY the final English prompt."},
                 {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
             ]}], max_tokens=300,
         )
         new_prompt = resp.choices[0].message.content.strip().replace('"', '').replace("'", "")
         
-        # اضافه کردن Seed تصادفی برای جلوگیری از کش شدن
         seed = random.randint(1, 999999)
         encoded_prompt = urllib.parse.quote(new_prompt)
-        image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=flux&width=1024&height=1024&seed={seed}"
+        # استفاده از مدل turbo برای سرعت و پایداری بیشتر + هدر User-Agent
+        image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=turbo&width=1024&height=1024&seed={seed}"
         
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
         success = False
         for attempt in range(5):
             try:
-                async with aiohttp.ClientSession() as session:
+                async with aiohttp.ClientSession(headers=headers) as session:
                     async with session.get(image_url, timeout=120) as img_resp:
                         if img_resp.status == 200:
                             img_data = await img_resp.read()
@@ -119,7 +120,7 @@ async def process_image_edit(m: Message, base64_image: str, edit_request: str):
                             await m.answer_photo(photo=FSInputFile(img_path), caption=f"✨ **عکس با موفقیت ادیت شد!**\nدرخواست شما: {edit_request}")
                             success = True
                             break
-            except Exception as e: pass
+            except Exception as e: print(f"Edit Attempt {attempt+1} error: {e}")
             await asyncio.sleep(3)
             
         if not success:
@@ -251,15 +252,16 @@ async def handle_text(m: Message, state: FSMContext):
                 )
                 enhanced_prompt = enhance_resp.choices[0].message.content.strip().replace('"', '').replace("'", "")
                 
-                # اضافه کردن Seed تصادفی
                 seed = random.randint(1, 999999)
                 encoded_prompt = urllib.parse.quote(enhanced_prompt)
-                image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=flux&width=1024&height=1024&seed={seed}"
+                # تغییر مدل به turbo برای سرعت و پایداری بالاتر
+                image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=turbo&width=1024&height=1024&seed={seed}"
                 
+                headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
                 success = False
                 for attempt in range(5):
                     try:
-                        async with aiohttp.ClientSession() as session:
+                        async with aiohttp.ClientSession(headers=headers) as session:
                             async with session.get(image_url, timeout=120) as img_resp:
                                 if img_resp.status == 200:
                                     img_data = await img_resp.read()
@@ -269,6 +271,8 @@ async def handle_text(m: Message, state: FSMContext):
                                     await m.answer_photo(photo=FSInputFile(img_path), caption=f"🎨 **عکس ساخته شد:**\n{prompt}")
                                     success = True
                                     break
+                                else:
+                                    print(f"Attempt {attempt+1} failed with status {img_resp.status}")
                     except Exception as e:
                         print(f"Attempt {attempt+1} error: {e}")
                     await asyncio.sleep(3) 
