@@ -162,8 +162,19 @@ async def handle_photo(m: Message):
                 )
                 new_prompt = resp.choices[0].message.content.strip()
                 encoded_prompt = urllib.parse.quote(new_prompt)
-                image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=flux&enhance=true"
-                await m.answer_photo(photo=image_url, caption="✨ این هم نسخه ادیت شده عکس شما!")
+                image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&enhance=true"
+                
+                # دانلود عکس به جای ارسال لینک
+                async with aiohttp.ClientSession() as session:
+                    async with session.get(image_url, timeout=60) as img_resp:
+                        if img_resp.status == 200:
+                            img_data = await img_resp.read()
+                            img_path = f"/tmp/edited_{m.from_user.id}.jpg"
+                            with open(img_path, "wb") as f:
+                                f.write(img_data)
+                            await m.answer_photo(photo=FSInputFile(img_path), caption="✨ این هم نسخه ادیت شده عکس شما!")
+                        else:
+                            await m.answer("خطا در دریافت عکس ادیت شده.")
             else:
                 resp = await client.chat.completions.create(
                     model="qwen/qwen3.8-27b", 
@@ -186,7 +197,7 @@ async def handle_text(m: Message, state: FSMContext):
     uid = m.from_user.id
     text = m.text
     
-    # ساخت عکس با پرامپت حرفه‌ای (مثل چت‌جی‌پی‌تی)
+    # ساخت عکس با پرامپت حرفه‌ای
     if ("عکس" in text or "تصویر" in text) and ("بساز" in text or "بکش" in text or "تولید" in text):
         async with ChatActionSender.upload_photo(bot=bot, chat_id=m.chat.id):
             prompt = text.replace("عکس", "").replace("تصویر", "").replace("بساز", "").replace("بکش", "").replace("برام", "").replace("خودت", "").replace("یه", "").strip()
@@ -196,7 +207,7 @@ async def handle_text(m: Message, state: FSMContext):
             await m.answer("⏳ در حال طراحی و جزئیات‌دهی به پرامپت شما...")
             
             try:
-                # ۱. هوش مصنوعی پرامپت فارسی رو به انگلیسی ترجمه و با جزئیات حرفه‌ای پر میکنه
+                # ۱. هوش مصنوعی پرامپت رو غنی می‌کنه
                 enhance_resp = await client.chat.completions.create(
                     model="openai/gpt-oss-120b",
                     messages=[
@@ -207,13 +218,25 @@ async def handle_text(m: Message, state: FSMContext):
                     max_tokens=150,
                 )
                 enhanced_prompt = enhance_resp.choices[0].message.content.strip()
-                print(f"Original: {prompt} | Enhanced: {enhanced_prompt}")
                 
-                # ۲. ارسال پرامپت قوی به Pollinations با مدل Flux (کیفیت بالا)
+                # ۲. ساخت لینک
                 encoded_prompt = urllib.parse.quote(enhanced_prompt)
-                image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=flux&enhance=true"
+                image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&enhance=true"
                 
-                await m.answer_photo(photo=image_url, caption=f"🎨 **عکس ساخته شد:**\n{prompt}")
+                # ۳. دانلود عکس در سرور (تا تلگرام کرش نکنه)
+                async with aiohttp.ClientSession() as session:
+                    async with session.get(image_url, timeout=60) as img_resp:
+                        if img_resp.status == 200:
+                            img_data = await img_resp.read()
+                            img_path = f"/tmp/generated_{uid}.jpg"
+                            with open(img_path, "wb") as f:
+                                f.write(img_data)
+                            
+                            await m.answer_photo(photo=FSInputFile(img_path), caption=f"🎨 **عکس ساخته شد:**\n{prompt}")
+                        else:
+                            await m.answer("متاسفانه سرور عکس‌ساز پاسخ نداد. دوباره تلاش کن.")
+            except asyncio.TimeoutError:
+                await m.answer("ساخت عکس طول کشید و کنسل شد. لطفا دوباره امتحان کن.")
             except Exception as e:
                 await m.answer(f"خطا در ساخت عکس:\n{str(e)}")
         return
