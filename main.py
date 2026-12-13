@@ -1,4 +1,4 @@
-import asyncio, os, base64, aiohttp, time, re, urllib.parse, random
+import asyncio, os, base64, aiohttp, time, re, urllib.parse, io, random
 from dotenv import load_dotenv
 from aiogram import Bot, Dispatcher, F
 from aiogram.types import Message, FSInputFile, BotCommand, BotCommandScopeDefault, BotCommandScopeChat, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
@@ -12,6 +12,7 @@ from aiohttp import web
 import edge_tts
 from pydub import AudioSegment
 import imageio_ffmpeg
+import requests
 
 from db import init_db, save_msg, get_history, add_user, get_users_count, get_all_users, set_bot_name, get_bot_name, redis
 from prompts import SYSTEM_PROMPT
@@ -27,6 +28,7 @@ client = AsyncOpenAI(
 bot = Bot(os.getenv("BOT_TOKEN"))
 dp = Dispatcher()
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
+NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY", "")
 
 cache = {"usd": None, "gold": None, "btc": None, "last_update": 0}
 
@@ -89,70 +91,101 @@ async def get_live_prices():
     cache.update({"usd": usd, "gold": gold, "btc": btc, "last_update": time.time()})
     return usd, gold, btc
 
-# ================= تابع قوی و جدید برای ساخت عکس =================
-async def generate_and_send_image(m: Message, prompt: str, original_caption: str):
-    await m.answer("⏳ در حال طراحی عکس حرفه‌ای...")
+# ================= تولید و ادیت عکس با NVIDIA Flux =================
+async def generate_image_nvidia(prompt: str) -> bytes:
+    if not NVIDIA_API_KEY:
+        raise Exception("NVIDIA_API_KEY is not set in Environment Variables.")
     
-    # ۱. ترجمه دقیق با مدل Qwen
+    invoke_url = "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-dev"
+    headers = {
+        "Authorization": f"Bearer {NVIDIA_API_KEY}",
+        "Accept": "application/json"
+    }
+    payload = {
+        "prompt": prompt,
+        "mode": "base",
+        "cfg_scale": 3.5,
+        "width": 1024,
+        "height": 1024,
+        "seed": 0,
+        "steps": 50
+    }
+    
+    def _request():
+        response = requests.post(invoke_url, headers=headers, json=payload, timeout=120)
+        if response.status_code != 200:
+            raise Exception(f"NVIDIA API Error: {response.status_code} - {response.text}")
+        return base64.b64decode(response.json()['artifacts'][0]['base64'])
+        
+    return await asyncio.to_thread(_request)
+
+async def edit_image_nvidia(prompt: str, image_bytes: bytes) -> bytes:
+    if not NVIDIA_API_KEY:
+        raise Exception("NVIDIA_API_KEY is not set in Environment Variables.")
+        
+    invoke_url = "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.2-klein-4b"
+    headers = {
+        "Authorization": f"Bearer {NVIDIA_API_KEY}",
+        "Accept": "application/json"
+    }
+    
+    image_b64 = base64.b64encode(image_bytes).decode()
+    payload = {
+        "prompt": prompt,
+        "image": f"data:image/jpeg;base64,{image_b64}",
+        "mode": "canny",
+        "strength": 0.85,
+        "cfg_scale": 3.5,
+        "width": 1024,
+        "height": 1024
+    }
+    
+    def _request():
+        response = requests.post(invoke_url, headers=headers, json=payload, timeout=120)
+        if response.status_code != 200:
+            raise Exception(f"NVIDIA API Error: {response.status_code} - {response.text}")
+        return base64.b64decode(response.json()['artifacts'][0]['base64'])
+        
+    return await asyncio.to_thread(_request)
+
+# ================= توابع پردازش تصویر =================
+async def handle_image_creation(m: Message, prompt: str):
+    await m.answer("⏳ در حال طراحی عکس با موتور حرفه‌ای NVIDIA Flux...")
     try:
         enhance_resp = await client.chat.completions.create(
-            model="qwen/qwen3.8-27b", 
+            model="openai/gpt-oss-120b",
             messages=[
-                {"role": "system", "content": "You are a professional AI image prompt translator. Translate the user's Persian request into English. If it's a specific object (like a car, animal, or person), describe it accurately and literally without adding weird styles unless requested. Output ONLY the English translation."},
+                {"role": "system", "content": "You are a professional AI image prompt translator. Translate the user's Persian request into English. Describe the subject accurately and literally without adding weird styles. Output ONLY the English translation."},
                 {"role": "user", "content": prompt}
             ],
             temperature=0.4, max_tokens=100,
         )
         enhanced_prompt = enhance_resp.choices[0].message.content.strip().replace('"', '').replace("'", "")
-        print(f"Original: {prompt} | Translated: {enhanced_prompt}")
-    except Exception as e:
-        enhanced_prompt = prompt # اگه ترجمه خطا داد، از خود فارسی استفاده کن
-
-    encoded_prompt = urllib.parse.quote(enhanced_prompt)
-    seed = random.randint(1, 999999)
-    
-    # استفاده از سایت‌های جایگزین و پرامپت استاندارد
-    # ما از مدل Flux روی Pollinations استفاده می‌کنیم اما با تنظیمات بهینه
-    image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=flux&width=1024&height=1024&seed={seed}&enhance=true"
-    
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    }
-    
-    success = False
-    for attempt in range(4):
-        try:
-            async with aiohttp.ClientSession(headers=headers) as session:
-                async with session.get(image_url, timeout=90) as img_resp:
-                    if img_resp.status == 200:
-                        img_data = await img_resp.read()
-                        img_path = f"/tmp/generated_{m.from_user.id}.jpg"
-                        with open(img_path, "wb") as f:
-                            f.write(img_data)
-                        await m.answer_photo(photo=FSInputFile(img_path), caption=f"🎨 **عکس ساخته شد:**\n{original_caption}")
-                        success = True
-                        break
-        except Exception as e: print(f"Attempt {attempt+1} error: {e}")
-        await asyncio.sleep(2)
         
-    if not success:
-        await m.answer("متاسفانه سرور عکس‌ساز الان شلوغ است. لطفا ۱ دقیقه دیگر دوباره تلاش کن.")
+        img_bytes = await generate_image_nvidia(enhanced_prompt)
+        img_path = f"/tmp/generated_{m.from_user.id}.jpg"
+        with open(img_path, "wb") as f:
+            f.write(img_bytes)
+            
+        await m.answer_photo(photo=FSInputFile(img_path), caption=f"🎨 **عکس ساخته شد (NVIDIA Flux):**\n{prompt}")
+    except Exception as e:
+        await m.answer(f"خطا در ساخت عکس:\n{str(e)}")
 
-async def process_image_edit(m: Message, base64_image: str, edit_request: str):
-    await m.answer("🎨 در حال تحلیل عکس و اعمال تغییرات شما...")
+async def handle_image_edit(m: Message, prompt: str, image_bytes: bytes):
+    await m.answer("🎨 در حال ادیت عکس با هوش مصنوعی NVIDIA...")
     try:
-        resp = await client.chat.completions.create(
-            model="qwen/qwen3.8-27b", 
-            messages=[{"role": "user", "content": [
-                {"type": "text", "text": f"You are an expert photo editor. Analyze this image carefully. The user wants to edit it with this request: '{edit_request}'. Generate a highly detailed English text-to-image prompt that recreates the image perfectly but with the requested edits applied. Output ONLY the final English prompt."},
-                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
-            ]}], max_tokens=300,
-        )
-        new_prompt = resp.choices[0].message.content.strip().replace('"', '').replace("'", "")
-        await generate_and_send_image(m, new_prompt, f"✨ ادیت شده: {edit_request}")
+        enhanced_prompt = f"Edit this image: {prompt}. Keep the original style and background."
+        
+        img_bytes = await edit_image_nvidia(enhanced_prompt, image_bytes)
+        img_path = f"/tmp/edited_{m.from_user.id}.jpg"
+        with open(img_path, "wb") as f:
+            f.write(img_bytes)
+            
+        await m.answer_photo(photo=FSInputFile(img_path), caption=f"✨ **عکس ادیت شد (NVIDIA Flux):**\n{prompt}")
     except Exception as e:
         await m.answer(f"خطا در ادیت عکس:\n{str(e)}")
 
+# ================= بخش‌های اصلی ربات =================
 @dp.message(F.text == "/start")
 async def start(m: Message):
     await add_user(m.from_user.id)
@@ -211,14 +244,17 @@ async def handle_photo(m: Message):
             file_path = f"/tmp/{m.photo[-1].file_id}.jpg"
             await bot.download_file(file.file_path, file_path)
             with open(file_path, "rb") as f:
-                base64_image = base64.b64encode(f.read()).decode('utf-8')
+                image_bytes = f.read()
+                base64_image = base64.b64encode(image_bytes).decode('utf-8')
             
             caption = m.caption or ""
-            if caption:
-                await process_image_edit(m, base64_image, caption)
+            if caption and any(w in caption for w in ["ادیت", "تغییر", "درست"]):
+                await handle_image_edit(m, caption, image_bytes)
+            elif caption:
+                await handle_image_creation(m, caption)
             else:
                 resp = await client.chat.completions.create(
-                    model="qwen/qwen3.8-27b", 
+                    model="openai/gpt-oss-120b", 
                     messages=[{"role": "user", "content": [
                         {"type": "text", "text": "این عکس رو به فارسی تحلیل کن. توش چیه؟"},
                         {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
@@ -237,7 +273,6 @@ async def handle_text(m: Message, state: FSMContext):
     uid = m.from_user.id
     text = m.text
     
-    # ریپلای کردن برای ادیت
     if m.reply_to_message and m.reply_to_message.photo:
         async with ChatActionSender.upload_photo(bot=bot, chat_id=m.chat.id):
             try:
@@ -245,28 +280,31 @@ async def handle_text(m: Message, state: FSMContext):
                 file_path = f"/tmp/{m.reply_to_message.photo[-1].file_id}.jpg"
                 await bot.download_file(file.file_path, file_path)
                 with open(file_path, "rb") as f:
-                    base64_image = base64.b64encode(f.read()).decode('utf-8')
-                await process_image_edit(m, base64_image, text)
+                    image_bytes = f.read()
+                await handle_image_edit(m, text, image_bytes)
             except Exception as e:
                 await m.answer(f"خطا در دریافت عکس ریپلای شده:\n{str(e)}")
         return
 
-    # ساخت عکس جدید
     is_image_request = False
-    if "عکس" in text or "تصویر" in text or "بکش" in text or "بساز" in text:
+    action_words = ["بساز", "بکش", "تولید", "طراحی", "رسم"]
+    if any(w in text for w in action_words) and ("عکس" in text or "تصویر" in text or "نقاشی" in text):
         is_image_request = True
+    elif text.strip().startswith(("عکس ", "تصویر ")) and len(text) < 50:
+        if not any(w in text for w in ["چرا", "سرور", "شلوغ", "چیه", "کجاست"]):
+            is_image_request = True
 
     if is_image_request:
         async with ChatActionSender.upload_photo(bot=bot, chat_id=m.chat.id):
             prompt = text
-            for word in ["عکس", "تصویر", "بساز", "بکش", "تولید", "برام", "خودت", "یه", "یک", "درست", "کن"]:
+            for word in ["عکس", "تصویر", "بساز", "بکش", "تولید", "برام", "خودت", "یه", "یک", "درست", "کن", "طراحی", "رسم"]:
                 prompt = prompt.replace(word, "")
             prompt = prompt.strip()
             
             if not prompt:
                 return await m.answer("لطفاً موضوع عکس را هم بنویسید. مثلاً: «عکس گربه با لباس قرمز»")
             
-            await generate_and_send_image(m, prompt, prompt)
+            await handle_image_creation(m, prompt)
         return
 
     await process_text(m, text)
