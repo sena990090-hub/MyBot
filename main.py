@@ -90,39 +90,48 @@ async def get_live_prices():
     cache.update({"usd": usd, "gold": gold, "btc": btc, "last_update": time.time()})
     return usd, gold, btc
 
-# ================= موتور قدرتمند ساخت عکس (Hugging Face FLUX) =================
+# ================= موتور قدرتمند و چندلایه ساخت عکس =================
 async def generate_image_hf(prompt: str) -> bytes:
     if not HF_TOKEN:
         raise Exception("HUGGINGFACE_TOKEN is missing in Environment Variables!")
         
-    API_URL = "https://api-inference.huggingface.co/models/black-forest-labs/FLUX.1-schnell"
+    # لیست مدل‌های جایگزین (اول FLUX، بعد SDXL، بعد SD1.5)
+    models = [
+        "black-forest-labs/FLUX.1-schnell",
+        "stabilityai/stable-diffusion-xl-base-1.0",
+        "runwayml/stable-diffusion-v1-5"
+    ]
+    
     headers = {"Authorization": f"Bearer {HF_TOKEN}"}
-    payload = {"inputs": prompt, "parameters": {"width": 1024, "height": 1024}}
+    # گزینه wait_for_model باعث میشه اگه مدل خواب بود، سرور صبر کنه تا بیدار بشه
+    payload = {"inputs": prompt, "options": {"wait_for_model": True}}
     
     async with aiohttp.ClientSession() as session:
-        for attempt in range(5):
-            try:
-                async with session.post(API_URL, headers=headers, json=payload, timeout=120) as response:
-                    if response.status == 200:
-                        return await response.read()
-                    elif response.status == 503:
-                        print("Hugging Face Model is loading... waiting 10s")
-                        await asyncio.sleep(10)
-                    else:
-                        error_text = await response.text()
-                        print(f"HF API Error {response.status}: {error_text}")
-                        await asyncio.sleep(5)
-            except Exception as e:
-                print(f"HF Attempt {attempt+1} error: {e}")
-                await asyncio.sleep(5)
+        for model in models:
+            API_URL = f"https://api-inference.huggingface.co/models/{model}"
+            print(f"Trying to generate with: {model}")
+            
+            for attempt in range(3):
+                try:
+                    async with session.post(API_URL, headers=headers, json=payload, timeout=120) as response:
+                        if response.status == 200:
+                            return await response.read()
+                        elif response.status == 503:
+                            print(f"{model} is loading... waiting 10s")
+                            await asyncio.sleep(10)
+                        else:
+                            error_text = await response.text()
+                            print(f"HF API Error {response.status} on {model}: {error_text}")
+                            break # اگر خطای غیر از لودینگ بود، برو مدل بعدی
+                except Exception as e:
+                    print(f"Attempt {attempt+1} error on {model}: {e}")
+                    await asyncio.sleep(5)
                 
-    raise Exception("ساخت عکس با هوش مصنوعی با خطا مواجه شد. لطفا دوباره تلاش کنید.")
+    raise Exception("سرویس‌های هوش مصنوعی با خطا مواجه شدند. لطفا دوباره تلاش کنید.")
 
-# ================= توابع پردازش تصویر =================
 async def handle_image_creation(m: Message, prompt: str):
-    await m.answer("⏳ در حال طراحی عکس با موتور حرفه‌ای Hugging Face FLUX (ممکن است تا ۱ دقیقه طول بکشد)...")
+    await m.answer("⏳ در حال طراحی عکس با موتور حرفه‌ای (ممکن است بار اول تا ۱ دقیقه طول بکشد)...")
     try:
-        # ۱. ترجمه دقیق به انگلیسی برای مدل FLUX
         enhance_resp = await client.chat.completions.create(
             model="openai/gpt-oss-120b",
             messages=[
@@ -132,15 +141,13 @@ async def handle_image_creation(m: Message, prompt: str):
             temperature=0.4, max_tokens=100,
         )
         enhanced_prompt = enhance_resp.choices[0].message.content.strip().replace('"', '').replace("'", "")
-        print(f"Original: {prompt} | Translated: {enhanced_prompt}")
         
-        # ۲. ساخت عکس با Hugging Face
         img_bytes = await generate_image_hf(enhanced_prompt)
         img_path = f"/tmp/generated_{m.from_user.id}.jpg"
         with open(img_path, "wb") as f:
             f.write(img_bytes)
             
-        await m.answer_photo(photo=FSInputFile(img_path), caption=f"🎨 **عکس ساخته شد (NVIDIA/HuggingFace):**\n{prompt}")
+        await m.answer_photo(photo=FSInputFile(img_path), caption=f"🎨 **عکس ساخته شد:**\n{prompt}")
     except Exception as e:
         await m.answer(f"خطا در ساخت عکس:\n{str(e)}")
 
@@ -148,8 +155,6 @@ async def handle_image_edit(m: Message, prompt: str, image_bytes: bytes):
     await m.answer("🎨 در حال تحلیل و ادیت عکس شما...")
     try:
         base64_image = base64.b64encode(image_bytes).decode('utf-8')
-        
-        # ۱. هوش مصنوعی عکس رو می‌بینه، تغییر رو اعمال می‌کنه و پرامپت جدید می‌سازه
         resp = await client.chat.completions.create(
             model="qwen/qwen3.8-27b", 
             messages=[{"role": "user", "content": [
@@ -159,7 +164,6 @@ async def handle_image_edit(m: Message, prompt: str, image_bytes: bytes):
         )
         new_prompt = resp.choices[0].message.content.strip().replace('"', '').replace("'", "")
         
-        # ۲. ساخت عکس جدید با پرامپت ادیت شده
         img_bytes = await generate_image_hf(new_prompt)
         img_path = f"/tmp/edited_{m.from_user.id}.jpg"
         with open(img_path, "wb") as f:
