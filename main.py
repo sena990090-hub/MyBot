@@ -1,4 +1,4 @@
-import asyncio, os, base64, aiohttp, time, re, urllib.parse, random, json
+import asyncio, os, base64, aiohttp, time, re, urllib.parse, random
 from dotenv import load_dotenv
 from aiogram import Bot, Dispatcher, F
 from aiogram.types import Message, FSInputFile, BotCommand, BotCommandScopeDefault, BotCommandScopeChat, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
@@ -27,7 +27,6 @@ client = AsyncOpenAI(
 bot = Bot(os.getenv("BOT_TOKEN"))
 dp = Dispatcher()
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
-HF_TOKEN = os.getenv("HUGGINGFACE_TOKEN", "")
 
 cache = {"usd": None, "gold": None, "btc": None, "last_update": 0}
 
@@ -90,59 +89,44 @@ async def get_live_prices():
     cache.update({"usd": usd, "gold": gold, "btc": btc, "last_update": time.time()})
     return usd, gold, btc
 
-# ================= موتور قدرتمند و چندلایه ساخت عکس =================
-async def generate_image_hf(prompt: str) -> bytes:
-    if not HF_TOKEN:
-        raise Exception("HUGGINGFACE_TOKEN is missing in Environment Variables!")
-        
-    # لیست مدل‌های جایگزین (اول FLUX، بعد SDXL، بعد SD1.5)
-    models = [
-        "black-forest-labs/FLUX.1-schnell",
-        "stabilityai/stable-diffusion-xl-base-1.0",
-        "runwayml/stable-diffusion-v1-5"
-    ]
+# ================= موتور قدرتمند ساخت عکس (Pollinations Flux) =================
+async def generate_image_pollinations(prompt: str) -> bytes:
+    seed = random.randint(1, 999999)
+    encoded_prompt = urllib.parse.quote(prompt)
+    image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=flux&width=1024&height=1024&seed={seed}"
     
-    headers = {"Authorization": f"Bearer {HF_TOKEN}"}
-    # گزینه wait_for_model باعث میشه اگه مدل خواب بود، سرور صبر کنه تا بیدار بشه
-    payload = {"inputs": prompt, "options": {"wait_for_model": True}}
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
     
-    async with aiohttp.ClientSession() as session:
-        for model in models:
-            API_URL = f"https://api-inference.huggingface.co/models/{model}"
-            print(f"Trying to generate with: {model}")
+    async with aiohttp.ClientSession(headers=headers) as session:
+        for attempt in range(5):
+            try:
+                async with session.get(image_url, timeout=90) as img_resp:
+                    if img_resp.status == 200:
+                        return await img_resp.read()
+                    else:
+                        print(f"Attempt {attempt+1} failed with status {img_resp.status}")
+            except Exception as e:
+                print(f"Attempt {attempt+1} error: {e}")
+            await asyncio.sleep(3)
             
-            for attempt in range(3):
-                try:
-                    async with session.post(API_URL, headers=headers, json=payload, timeout=120) as response:
-                        if response.status == 200:
-                            return await response.read()
-                        elif response.status == 503:
-                            print(f"{model} is loading... waiting 10s")
-                            await asyncio.sleep(10)
-                        else:
-                            error_text = await response.text()
-                            print(f"HF API Error {response.status} on {model}: {error_text}")
-                            break # اگر خطای غیر از لودینگ بود، برو مدل بعدی
-                except Exception as e:
-                    print(f"Attempt {attempt+1} error on {model}: {e}")
-                    await asyncio.sleep(5)
-                
-    raise Exception("سرویس‌های هوش مصنوعی با خطا مواجه شدند. لطفا دوباره تلاش کنید.")
+    raise Exception("سرور عکس‌ساز شلوغ است. لطفا دوباره تلاش کنید.")
 
 async def handle_image_creation(m: Message, prompt: str):
-    await m.answer("⏳ در حال طراحی عکس با موتور حرفه‌ای (ممکن است بار اول تا ۱ دقیقه طول بکشد)...")
+    await m.answer("⏳ در حال طراحی عکس با موتور FLUX (ممکن است تا ۱ دقیقه طول بکشد)...")
     try:
+        # ترجمه دقیق به انگلیسی
         enhance_resp = await client.chat.completions.create(
             model="openai/gpt-oss-120b",
             messages=[
-                {"role": "system", "content": "You are a professional AI image prompt translator. Translate the user's Persian request into English. Describe the subject accurately and literally without adding weird styles. Output ONLY the English translation."},
+                {"role": "system", "content": "You are a professional AI image prompt translator. Translate the user's Persian request into English. Describe the subject accurately and literally without adding weird styles unless requested. Output ONLY the English translation."},
                 {"role": "user", "content": prompt}
             ],
             temperature=0.4, max_tokens=100,
         )
         enhanced_prompt = enhance_resp.choices[0].message.content.strip().replace('"', '').replace("'", "")
+        print(f"Original: {prompt} | Translated: {enhanced_prompt}")
         
-        img_bytes = await generate_image_hf(enhanced_prompt)
+        img_bytes = await generate_image_pollinations(enhanced_prompt)
         img_path = f"/tmp/generated_{m.from_user.id}.jpg"
         with open(img_path, "wb") as f:
             f.write(img_bytes)
@@ -164,7 +148,7 @@ async def handle_image_edit(m: Message, prompt: str, image_bytes: bytes):
         )
         new_prompt = resp.choices[0].message.content.strip().replace('"', '').replace("'", "")
         
-        img_bytes = await generate_image_hf(new_prompt)
+        img_bytes = await generate_image_pollinations(new_prompt)
         img_path = f"/tmp/edited_{m.from_user.id}.jpg"
         with open(img_path, "wb") as f:
             f.write(img_bytes)
@@ -438,7 +422,8 @@ async def main():
     await site.start()
     await init_db()
     await set_commands(bot)
-    await dp.start_polling(bot)
+    # drop_pending_updates=True مشکل Conflict (تداخل ربات‌ها) را حل می‌کند
+    await dp.start_polling(bot, drop_pending_updates=True)
 
 if __name__ == "__main__":
     asyncio.run(main())
