@@ -89,6 +89,55 @@ async def get_live_prices():
     cache.update({"usd": usd, "gold": gold, "btc": btc, "last_update": time.time()})
     return usd, gold, btc
 
+# ================= تابع قوی و جدید برای ساخت عکس =================
+async def generate_and_send_image(m: Message, prompt: str, original_caption: str):
+    await m.answer("⏳ در حال طراحی عکس حرفه‌ای...")
+    
+    # ۱. ترجمه دقیق با مدل Qwen
+    try:
+        enhance_resp = await client.chat.completions.create(
+            model="qwen/qwen3.8-27b", 
+            messages=[
+                {"role": "system", "content": "You are a professional AI image prompt translator. Translate the user's Persian request into English. If it's a specific object (like a car, animal, or person), describe it accurately and literally without adding weird styles unless requested. Output ONLY the English translation."},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.4, max_tokens=100,
+        )
+        enhanced_prompt = enhance_resp.choices[0].message.content.strip().replace('"', '').replace("'", "")
+        print(f"Original: {prompt} | Translated: {enhanced_prompt}")
+    except Exception as e:
+        enhanced_prompt = prompt # اگه ترجمه خطا داد، از خود فارسی استفاده کن
+
+    encoded_prompt = urllib.parse.quote(enhanced_prompt)
+    seed = random.randint(1, 999999)
+    
+    # استفاده از سایت‌های جایگزین و پرامپت استاندارد
+    # ما از مدل Flux روی Pollinations استفاده می‌کنیم اما با تنظیمات بهینه
+    image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=flux&width=1024&height=1024&seed={seed}&enhance=true"
+    
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    }
+    
+    success = False
+    for attempt in range(4):
+        try:
+            async with aiohttp.ClientSession(headers=headers) as session:
+                async with session.get(image_url, timeout=90) as img_resp:
+                    if img_resp.status == 200:
+                        img_data = await img_resp.read()
+                        img_path = f"/tmp/generated_{m.from_user.id}.jpg"
+                        with open(img_path, "wb") as f:
+                            f.write(img_data)
+                        await m.answer_photo(photo=FSInputFile(img_path), caption=f"🎨 **عکس ساخته شد:**\n{original_caption}")
+                        success = True
+                        break
+        except Exception as e: print(f"Attempt {attempt+1} error: {e}")
+        await asyncio.sleep(2)
+        
+    if not success:
+        await m.answer("متاسفانه سرور عکس‌ساز الان شلوغ است. لطفا ۱ دقیقه دیگر دوباره تلاش کن.")
+
 async def process_image_edit(m: Message, base64_image: str, edit_request: str):
     await m.answer("🎨 در حال تحلیل عکس و اعمال تغییرات شما...")
     try:
@@ -100,47 +149,9 @@ async def process_image_edit(m: Message, base64_image: str, edit_request: str):
             ]}], max_tokens=300,
         )
         new_prompt = resp.choices[0].message.content.strip().replace('"', '').replace("'", "")
-        await generate_and_send_image(m, new_prompt, edit_request)
+        await generate_and_send_image(m, new_prompt, f"✨ ادیت شده: {edit_request}")
     except Exception as e:
         await m.answer(f"خطا در ادیت عکس:\n{str(e)}")
-
-# ================= تابع قوی و ضد خطا برای ساخت عکس =================
-async def generate_and_send_image(m: Message, prompt: str, original_caption: str):
-    encoded_prompt = urllib.parse.quote(prompt)
-    seed = random.randint(1, 999999)
-    
-    # تلاش با مدل‌های مختلف
-    models = ["flux", "turbo", "default"]
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    }
-    
-    success = False
-    for model in models:
-        # سایز 512 برای سرعت بالاتر و جلوگیری از تایم اوت
-        image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model={model}&width=512&height=512&seed={seed}"
-        
-        for attempt in range(3):
-            try:
-                async with aiohttp.ClientSession(headers=headers) as session:
-                    async with session.get(image_url, timeout=60) as img_resp:
-                        if img_resp.status == 200:
-                            img_data = await img_resp.read()
-                            img_path = f"/tmp/generated_{m.from_user.id}.jpg"
-                            with open(img_path, "wb") as f:
-                                f.write(img_data)
-                            await m.answer_photo(photo=FSInputFile(img_path), caption=f"🎨 **عکس ساخته شد:**\n{original_caption}")
-                            success = True
-                            break
-            except Exception as e:
-                print(f"Model {model} Attempt {attempt+1} error: {e}")
-            await asyncio.sleep(2) # صبر کوتاه بین تلاش‌ها
-        
-        if success:
-            break
-            
-    if not success:
-        await m.answer("متاسفانه سرور عکس‌ساز الان شلوغ است. لطفا ۱ دقیقه دیگر دوباره تلاش کن.")
 
 @dp.message(F.text == "/start")
 async def start(m: Message):
@@ -226,6 +237,7 @@ async def handle_text(m: Message, state: FSMContext):
     uid = m.from_user.id
     text = m.text
     
+    # ریپلای کردن برای ادیت
     if m.reply_to_message and m.reply_to_message.photo:
         async with ChatActionSender.upload_photo(bot=bot, chat_id=m.chat.id):
             try:
@@ -239,36 +251,22 @@ async def handle_text(m: Message, state: FSMContext):
                 await m.answer(f"خطا در دریافت عکس ریپلای شده:\n{str(e)}")
         return
 
+    # ساخت عکس جدید
     is_image_request = False
-    if "عکس" in text or "تصویر" in text:
+    if "عکس" in text or "تصویر" in text or "بکش" in text or "بساز" in text:
         is_image_request = True
 
     if is_image_request:
         async with ChatActionSender.upload_photo(bot=bot, chat_id=m.chat.id):
             prompt = text
-            for word in ["عکس", "تصویر", "بساز", "بکش", "تولید", "برام", "خودت", "یه", "یک", "درست", "کنه"]:
+            for word in ["عکس", "تصویر", "بساز", "بکش", "تولید", "برام", "خودت", "یه", "یک", "درست", "کن"]:
                 prompt = prompt.replace(word, "")
             prompt = prompt.strip()
             
             if not prompt:
                 return await m.answer("لطفاً موضوع عکس را هم بنویسید. مثلاً: «عکس گربه با لباس قرمز»")
             
-            await m.answer("⏳ در حال طراحی عکس (ممکن است تا ۱ دقیقه طول بکشد)...")
-            
-            try:
-                enhance_resp = await client.chat.completions.create(
-                    model="openai/gpt-oss-120b",
-                    messages=[
-                        {"role": "system", "content": "You are an expert AI image prompt generator. Translate the user's request into a highly detailed, descriptive English prompt for an image generator. Include details like lighting, environment, and quality. Output ONLY the English prompt, nothing else."},
-                        {"role": "user", "content": prompt}
-                    ],
-                    temperature=0.7, max_tokens=150,
-                )
-                enhanced_prompt = enhance_resp.choices[0].message.content.strip().replace('"', '').replace("'", "")
-                await generate_and_send_image(m, enhanced_prompt, prompt)
-                    
-            except Exception as e:
-                await m.answer(f"خطا در ساخت عکس:\n{str(e)}")
+            await generate_and_send_image(m, prompt, prompt)
         return
 
     await process_text(m, text)
