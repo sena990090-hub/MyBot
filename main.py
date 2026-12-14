@@ -13,7 +13,7 @@ import edge_tts
 from pydub import AudioSegment
 import imageio_ffmpeg
 
-from db import init_db, save_msg, get_history, clear_history, add_user, get_users_count, get_all_users, set_bot_name, get_bot_name, redis
+from db import init_db, save_msg, get_history, get_full_history, clear_history, add_user, get_users_count, get_all_users, set_bot_name, get_bot_name, redis
 from prompts import SYSTEM_PROMPT
 
 load_dotenv()
@@ -32,20 +32,19 @@ cache = {"usd": None, "gold": None, "btc": None, "last_update": 0}
 
 class AdminStates(StatesGroup):
     waiting_for_broadcast = State()
+    waiting_for_user_id = State()
 
 async def handle(request):
     return web.Response(text="Bot is running successfully!")
 
 # ================= تنظیم منوی تلگرام =================
 async def set_commands(bot: Bot):
-    # منوی کاربران عادی: استارت + ریست
     commands_default = [
         BotCommand(command="start", description="شروع مجدد ربات"),
         BotCommand(command="reset", description="ریست چت و پاک کردن حافظه")
     ]
     await bot.set_my_commands(commands=commands_default, scope=BotCommandScopeDefault())
 
-    # منوی ادمین: استارت + ریست + پنل ادمین
     if ADMIN_ID != 0:
         try:
             commands_admin = [
@@ -153,6 +152,7 @@ async def handle_image_edit(m: Message, prompt: str, image_bytes: bytes):
     except Exception as e:
         await m.answer(f"خطا در ادیت عکس:\n{str(e)}")
 
+# ================= دستورات پایه =================
 @dp.message(F.text == "/start")
 async def start(m: Message):
     await add_user(m.from_user.id)
@@ -163,6 +163,7 @@ async def reset_chat(m: Message):
     await clear_history(m.from_user.id)
     await m.answer("حافظه چت پاک شد. از نو شروع کنیم.")
 
+# ================= پنل ادمین =================
 @dp.message(Command("admin"))
 async def admin_panel(m: Message):
     if m.from_user.id != ADMIN_ID:
@@ -171,6 +172,7 @@ async def admin_panel(m: Message):
     status_text = "🟢 روشن (فعال)" if status == "active" else "🔴 خاموش (تعمیرات)"
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📢 ارسال پیام همگانی", callback_data="admin_broadcast")],
+        [InlineKeyboardButton(text="📜 چت کاربران", callback_data="admin_user_chats")],
         [InlineKeyboardButton(text=f"وضعیت ربات: {status_text}", callback_data="admin_toggle")],
         [InlineKeyboardButton(text="📊 آمار کاربران", callback_data="admin_stats")]
     ])
@@ -207,6 +209,62 @@ async def process_broadcast(m: Message, state: FSMContext):
         except: pass
     await m.answer(f"✅ پیام برای {success} کاربر ارسال شد.")
 
+# ================= خواندن چت کاربران (فقط ادمین) =================
+@dp.callback_query(F.data == "admin_user_chats")
+async def admin_user_chats(call: CallbackQuery, state: FSMContext):
+    if call.from_user.id != ADMIN_ID:
+        return await call.answer("⛔️")
+    users = await get_all_users()
+    if not users:
+        return await call.message.answer("هیچ کاربری ثبت نشده.")
+    
+    await state.set_state(AdminStates.waiting_for_user_id)
+    user_list = "\n".join([f"• {u}" for u in list(users)[:20]])
+    total = len(users)
+    await call.message.answer(
+        f"📜 کاربران موجود ({min(total, 20)} از {total}):\n{user_list}\n\n"
+        "آیدی عددی کاربر مورد نظر رو بفرست تا چتش رو ببینی:\n"
+        "(برای لغو بنویس: cancel)"
+    )
+
+@dp.message(AdminStates.waiting_for_user_id)
+async def show_user_chat(m: Message, state: FSMContext):
+    if m.from_user.id != ADMIN_ID:
+        return
+    if m.text.strip().lower() == "cancel":
+        await state.clear()
+        return await m.answer("لغو شد.")
+    
+    try:
+        target_id = int(m.text.strip())
+    except:
+        return await m.answer("آیدی باید فقط عدد باشه. دوباره بفرست یا cancel بزن.")
+    
+    await state.clear()
+    history = await get_full_history(target_id, limit=50)
+    if not history:
+        return await m.answer(f"چتی برای کاربر {target_id} پیدا نشد.")
+    
+    custom_name = await get_bot_name(target_id)
+    
+    text = f"📜 چت کاربر `{target_id}`"
+    if custom_name:
+        text += f"\n📝 نام ربات برای این کاربر: {custom_name}"
+    text += f"\n💬 تعداد پیام‌های ذخیره‌شده: {len(history)}\n\n"
+    
+    for msg in history[-25:]:
+        role = "👤 کاربر" if msg["role"] == "user" else "🤖 سینا"
+        content = msg["content"]
+        if len(content) > 300:
+            content = content[:300] + "..."
+        text += f"{role}:\n{content}\n\n"
+    
+    if len(text) > 4000:
+        text = text[:4000] + "\n\n... (طولانی شد، بقیه حذف شد)"
+    
+    await m.answer(text)
+
+# ================= پردازش عکس =================
 @dp.message(F.photo)
 async def handle_photo(m: Message):
     async with ChatActionSender.typing(bot=bot, chat_id=m.chat.id):
@@ -234,8 +292,16 @@ async def handle_photo(m: Message):
         except Exception as e:
             await m.answer(f"خطا در پردازش عکس:\n{str(e)}")
 
+# ================= پردازش متن =================
 @dp.message(F.text)
 async def handle_text(m: Message, state: FSMContext):
+    # اگه ادمین توی حالت انتظار برای آیدی هست، بذار state handler کارش رو بکنه
+    current_state = await state.get_state()
+    if current_state == AdminStates.waiting_for_user_id.state:
+        return await show_user_chat(m, state)
+    if current_state == AdminStates.waiting_for_broadcast.state:
+        return await process_broadcast(m, state)
+    
     status = await redis.get("bot_status")
     if status == "maintenance" and m.from_user.id != ADMIN_ID:
         return await m.answer("🤖 ربات در حال بروزرسانیه.")
@@ -382,6 +448,7 @@ async def process_text(m: Message, text: str):
         except Exception as e:
             await m.answer(f"خطای هوش مصنوعی:\n{str(e)}")
 
+# ================= پردازش ویس =================
 @dp.message(F.voice)
 async def handle_voice(m: Message):
     status = await redis.get("bot_status")
