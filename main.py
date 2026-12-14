@@ -1,4 +1,4 @@
-import asyncio, os, base64, aiohttp, time, re, urllib.parse, random, xml.etree.ElementTree as ET
+import asyncio, os, base64, aiohttp, time, re, urllib.parse, random, json, xml.etree.ElementTree as ET
 from dotenv import load_dotenv
 from aiogram import Bot, Dispatcher, F
 from aiogram.types import Message, FSInputFile, BotCommand, BotCommandScopeDefault, BotCommandScopeChat, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
@@ -38,14 +38,12 @@ class AdminStates(StatesGroup):
 async def handle(request):
     return web.Response(text="Bot is running successfully!")
 
-# ================= تنظیم منوی تلگرام =================
 async def set_commands(bot: Bot):
     commands_default = [
         BotCommand(command="start", description="شروع مجدد ربات"),
         BotCommand(command="reset", description="ریست چت و پاک کردن حافظه")
     ]
     await bot.set_my_commands(commands=commands_default, scope=BotCommandScopeDefault())
-
     if ADMIN_ID != 0:
         try:
             commands_admin = [
@@ -57,7 +55,28 @@ async def set_commands(bot: Bot):
         except Exception as e:
             print(f"Could not set admin menu: {e}")
 
-# ================= ابزارهای وب، خبر و آب‌وهوا =================
+def clean_text(text):
+    persian_digits = "۰۱۲۳۴۵۶۷۸۹"
+    english_digits = "0123456789"
+    text = text.translate(str.maketrans(persian_digits, english_digits))
+    words = {"یک": "1", "دو": "2", "سه": "3", "چهار": "4", "پنج": "5", "شش": "6", "هفت": "7", "هشت": "8", "نه": "9", "ده": "10"}
+    for word, digit in words.items():
+        text = text.replace(word, digit)
+    return text
+
+# ---------- مدیریت شهر کاربر در حافظه ----------
+async def set_user_city(uid, city):
+    if redis:
+        await redis.set(f"city:{uid}", city)
+
+async def get_user_city(uid):
+    if redis:
+        val = await redis.get(f"city:{uid}")
+        if val:
+            return val.decode('utf-8') if isinstance(val, bytes) else val
+    return None
+
+# ---------- وب، خبر و آب‌وهوا ----------
 async def web_search(query: str, max_results: int = 5):
     cached = await get_cache(f"search:{query}")
     if cached:
@@ -85,10 +104,7 @@ async def get_latest_news(topic: str = "ایران"):
                     xml_text = await resp.text()
                     root = ET.fromstring(xml_text)
                     items = root.findall(".//item")[:5]
-                    news_list = []
-                    for item in items:
-                        title = item.findtext("title") or ""
-                        news_list.append(f"• {title}")
+                    news_list = [f"• {item.findtext('title') or ''}" for item in items]
                     result = "\n".join(news_list)
                     if result:
                         await set_cache(f"news:{topic}", result, 600)
@@ -103,19 +119,12 @@ async def get_weather(city: str):
         async with aiohttp.ClientSession() as session:
             async with session.get(url, timeout=5) as resp:
                 if resp.status == 200:
-                    return await resp.text()
+                    txt = await resp.text()
+                    if txt and "Unknown" not in txt and "Sorry" not in txt:
+                        return txt.strip()
     except:
         pass
     return ""
-
-def clean_text(text):
-    persian_digits = "۰۱۲۳۴۵۶۷۸۹"
-    english_digits = "0123456789"
-    text = text.translate(str.maketrans(persian_digits, english_digits))
-    words = {"یک": "1", "دو": "2", "سه": "3", "چهار": "4", "پنج": "5", "شش": "6", "هفت": "7", "هشت": "8", "نه": "9", "ده": "10"}
-    for word, digit in words.items():
-        text = text.replace(word, digit)
-    return text
 
 async def get_live_prices():
     global cache
@@ -143,7 +152,7 @@ async def get_live_prices():
     cache.update({"usd": usd, "gold": gold, "btc": btc, "last_update": time.time()})
     return usd, gold, btc
 
-# ================= موتور ساخت عکس =================
+# ---------- عکس ----------
 async def generate_image_pollinations(prompt: str) -> bytes:
     seed = random.randint(1, 999999)
     encoded_prompt = urllib.parse.quote(prompt)
@@ -200,7 +209,7 @@ async def handle_image_edit(m: Message, prompt: str, image_bytes: bytes):
     except Exception as e:
         await m.answer(f"خطا در ادیت عکس:\n{str(e)}")
 
-# ================= دستورات پایه =================
+# ---------- دستورات ----------
 @dp.message(F.text == "/start")
 async def start(m: Message):
     await add_user(m.from_user.id)
@@ -211,7 +220,6 @@ async def reset_chat(m: Message):
     await clear_history(m.from_user.id)
     await m.answer("حافظه چت پاک شد. از نو شروع کنیم.")
 
-# ================= پنل ادمین =================
 @dp.message(Command("admin"))
 async def admin_panel(m: Message):
     if m.from_user.id != ADMIN_ID:
@@ -287,7 +295,7 @@ async def show_user_chat(m: Message, state: FSMContext):
         text += f"{role}:\n{content}\n\n"
     await m.answer(text[:4000])
 
-# ================= پردازش عکس =================
+# ---------- عکس دریافتی ----------
 @dp.message(F.photo)
 async def handle_photo(m: Message):
     async with ChatActionSender.typing(bot=bot, chat_id=m.chat.id):
@@ -315,7 +323,7 @@ async def handle_photo(m: Message):
         except Exception as e:
             await m.answer(f"خطا در پردازش عکس:\n{str(e)}")
 
-# ================= پردازش متن =================
+# ---------- متن ----------
 @dp.message(F.text)
 async def handle_text(m: Message, state: FSMContext):
     current_state = await state.get_state()
@@ -366,14 +374,40 @@ async def handle_text(m: Message, state: FSMContext):
 async def process_text(m: Message, text: str):
     uid = m.from_user.id
     async with ChatActionSender.typing(bot=bot, chat_id=m.chat.id):
-        # ۱. هوا
-        if "هوا" in text:
-            words = text.replace("هوا", "").replace("چطوره", "").replace("؟", "").strip().split()
-            city = words[-1] if words else "Tehran"
-            weather = await get_weather(city)
-            if weather:
-                return await m.answer(f"هوای {city}:\n{weather}")
-            return await m.answer("نتونستم هوای این شهر رو پیدا کنم.")
+        # ۱. هواشناسی هوشمند با پشتیبانی از «اینجا» و شهر ذخیره‌شده
+        if any(k in text for k in ["هوا", "دما", "دمای", "سردمه", "گرممه"]):
+            # جستجوی اسم شهر توی جمله
+            city = None
+            for marker in ["هوای", "هوا", "دمای", "دما"]:
+                if marker in text:
+                    after = text.split(marker, 1)[1].strip()
+                    after = re.sub(r"اینجا|چقدره|چطوره|چنده|آخه|خیلی|سردمه|گرممه|\؟|\?", " ", after).strip()
+                    words = after.split()
+                    if words:
+                        candidate = words[0]
+                        if len(candidate) > 1 and candidate not in ["اینجا", "آب", "من"]:
+                            city = candidate
+                            break
+            
+            if city:
+                await set_user_city(uid, city)
+            else:
+                city = await get_user_city(uid)
+            
+            if city:
+                weather = await get_weather(city)
+                if weather:
+                    empathy = ""
+                    if "سردمه" in text:
+                        empathy = "یه لباس گرم بپوش تا سرما نخوری. "
+                    elif "گرممه" in text:
+                        empathy = "یه آب خنک بخور و خودت رو خنک کن. "
+                    return await m.answer(f"{empathy}هوای {city}:\n{weather}")
+            
+            # اگر شهر معلوم نیست یا پیدا نشد
+            if "سردمه" in text and not any(k in text for k in ["چقدر", "چنده", "چطوره"]):
+                return await m.answer("پس یه لباس گرم بپوش و یه چای گرم بخور، سرما نخوری. کجایی که هوات رو چک کنم؟")
+            return await m.answer("لباس گرم بپوش تا سرما نخوری. راستی کجایی که دما و هوای شهرت رو برات چک کنم؟")
 
         # ۲. قیمت‌ها
         usd, gold, btc = await get_live_prices()
@@ -401,14 +435,12 @@ async def process_text(m: Message, text: str):
             if ("دلار" in clean_query or "تتر" in clean_query) and usd:
                 return await m.answer(f"قیمت دلار:\n{usd:,.0f} تومان")
 
-        # ۳. جستجوی وب و خبر (اگر کاربر درخواست کرد)
+        # ۳. جستجوی وب و اخبار
         is_web_request = any(w in text for w in ["جستجو", "سرچ", "بگرد", "پیدا کن", "خبر", "اخبار", "آنلاین"])
         web_context = ""
         if is_web_request:
-            # اگر کلمه خبر بود، اخبار بگیر
             if any(w in text for w in ["خبر", "اخبار"]):
-                topic = text.replace("خبر", "").replace("اخبار", "").replace("بگو", "").replace("بده", "").strip()
-                if not topic: topic = "ایران"
+                topic = text.replace("خبر", "").replace("اخبار", "").replace("بگو", "").replace("بده", "").strip() or "ایران"
                 news = await get_latest_news(topic)
                 if news:
                     web_context = f"\n[اخبار لحظه‌ای درباره {topic}]:\n{news}\n"
@@ -417,12 +449,10 @@ async def process_text(m: Message, text: str):
                 if query:
                     results = await web_search(query)
                     if results:
-                        lines = []
-                        for r in results:
-                            lines.append(f"- {r.get('title', '')}: {r.get('body', '')[:200]}")
+                        lines = [f"- {r.get('title', '')}: {r.get('body', '')[:200]}" for r in results]
                         web_context = f"\n[نتایج جستجوی وب برای '{query}']:\n" + "\n".join(lines) + "\n"
 
-        # ۴. چت عادی (با حافظه)
+        # ۴. چت با حافظه
         try:
             await save_msg(uid, "user", text)
             history = await get_history(uid)
@@ -489,7 +519,6 @@ async def process_text(m: Message, text: str):
         except Exception as e:
             await m.answer(f"خطای هوش مصنوعی:\n{str(e)}")
 
-# ================= پردازش ویس =================
 @dp.message(F.voice)
 async def handle_voice(m: Message):
     status = await redis.get("bot_status")
