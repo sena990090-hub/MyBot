@@ -31,6 +31,21 @@ ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
 
 cache = {"usd": None, "gold": None, "btc": None, "last_update": 0}
 
+# ابزار ساختگی برای جلوگیری از خطای Tool choice is none در گروک
+DUMMY_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "no_tool_needed",
+            "description": "Do NOT call any tool. All needed data (weather, prices, web results) is already injected into the prompt text. Answer directly in Persian text.",
+            "parameters": {
+                "type": "object",
+                "properties": {}
+            }
+        }
+    }
+]
+
 class AdminStates(StatesGroup):
     waiting_for_broadcast = State()
     waiting_for_user_id = State()
@@ -38,6 +53,7 @@ class AdminStates(StatesGroup):
 async def handle(request):
     return web.Response(text="Bot is running successfully!")
 
+# ================= تنظیم منوی تلگرام =================
 async def set_commands(bot: Bot):
     commands_default = [
         BotCommand(command="start", description="شروع مجدد ربات"),
@@ -64,18 +80,18 @@ def clean_text(text):
         text = text.replace(word, digit)
     return text
 
-# ---------- مدیریت شهر کاربر و انتظار برای شهر ----------
+# ================= مدیریت شهر کاربر و انتظار برای شهر =================
 IRAN_CITIES = [
     "تهران","اراک","مشهد","اصفهان","شیراز","تبریز","کرج","قم","اهواز","کرمانشاه",
     "رشت","یزد","کرمان","بندرعباس","زاهدان","ارومیه","ساری","گرگان","بجنورد","بیرجند",
     "بوشهر","ایلام","سنندج","همدان","زنجان","قزوین","خرم‌آباد","خرم آباد","شهرکرد","یاسوج",
     "سمنان","اردبیل","کاشان","دزفول","آبادان","خرمشهر","ملایر","بروجرد","ساوه","نجف‌آباد",
     "شاهرود","سبزوار","نیشابور","بابل","آمل","لاهیجان","انزلی","بندر انزلی","چالوس","نوشهر",
-    "رامسر","قائم‌شهر","قائم شهر","خوی","مراغه","قزوین","کیش","قشم","ماسال","رودسر","لنگرود"
+    "رامسر","قائم‌شهر","قائم شهر","خوی","مراغه","کیش","قشم","ماسال","رودسر","لنگرود"
 ]
 
 def translate_weather_desc(desc: str) -> str:
-    d = desc.lower()
+    d = (desc or "").lower()
     mapping = [
         ("patchy rain nearby", "باران پراکنده در اطراف"),
         ("light rain shower", "رگبار سبک باران"),
@@ -98,10 +114,14 @@ def translate_weather_desc(desc: str) -> str:
         ("clear", "صاف"),
         ("thundery outbreaks", "رعد و برق"),
         ("patchy light rain", "باران سبک پراکنده"),
+        ("rain", "بارانی"),
+        ("snow", "برفی"),
     ]
     for en, fa in mapping:
         if en in d:
             return fa
+    if re.search(r"[a-zA-Z]", d):
+        return "وضعیت جوی متغیر"
     return desc
 
 async def set_user_city(uid, city):
@@ -146,7 +166,7 @@ def extract_city(text: str):
         return t
     return None
 
-# ---------- هواشناسی فارسی و پیش‌بینی ۳ روزه ----------
+# ================= هواشناسی فارسی و پیش‌بینی ۳ روزه =================
 async def fetch_weather_json(city: str):
     url = f"https://wttr.in/{urllib.parse.quote(city)}?format=j1&lang=fa"
     headers = {"User-Agent": "Mozilla/5.0"}
@@ -173,10 +193,12 @@ def format_weather_fa(city: str, data: dict, ask_forecast: bool = False):
     humidity = cc.get("humidity", "?")
     
     desc = ""
-    if cc.get("lang_fa"):
+    if cc.get("lang_fa") and isinstance(cc["lang_fa"], list):
         desc = cc["lang_fa"][0].get("value", "")
-    elif cc.get("weatherDesc"):
+    if not desc and cc.get("weatherDesc"):
         desc = translate_weather_desc(cc["weatherDesc"][0].get("value", ""))
+    if re.search(r"[a-zA-Z]", desc):
+        desc = translate_weather_desc(desc)
         
     current_text = (
         f"هوای {city}:\n"
@@ -208,16 +230,17 @@ def format_weather_fa(city: str, data: dict, ask_forecast: bool = False):
             rain_ch = int(h.get("chanceofrain", 0) or 0)
             temp = h.get("tempC", "?")
             h_desc = ""
-            if h.get("lang_fa"):
+            if h.get("lang_fa") and isinstance(h["lang_fa"], list):
                 h_desc = h["lang_fa"][0].get("value", "")
-            elif h.get("weatherDesc"):
+            if not h_desc and h.get("weatherDesc"):
                 h_desc = translate_weather_desc(h["weatherDesc"][0].get("value", ""))
+            if re.search(r"[a-zA-Z]", h_desc):
+                h_desc = translate_weather_desc(h_desc)
             if snow_ch >= 30:
                 snow_events.append(f"❄️ {dname} ساعت {hour}: احتمال {snow_ch}٪ (دما {temp}°C - {h_desc})")
             if rain_ch >= 40:
                 rain_events.append(f"🌧 {dname} ساعت {hour}: احتمال {rain_ch}٪ (دما {temp}°C - {h_desc})")
                 
-    forecast_text = ""
     if ask_forecast:
         parts = [current_text, "\n📅 پیش‌بینی کلی ۳ روز آینده:"] + general_forecast
         if snow_events:
@@ -226,8 +249,8 @@ def format_weather_fa(city: str, data: dict, ask_forecast: bool = False):
             parts.append("\n❄️ در ۳ روز آینده احتمال برف قابل‌توجهی نیست.")
         if rain_events:
             parts.append("\n🌧 زمان‌های محتمل باران:\n" + "\n".join(rain_events[:4]))
-        forecast_text = "\n".join(parts)
-    return forecast_text if ask_forecast else current_text
+        return "\n".join(parts)
+    return current_text
 
 async def handle_weather_request(m: Message, text: str, city: str):
     data = await fetch_weather_json(city)
@@ -240,7 +263,7 @@ async def handle_weather_request(m: Message, text: str, city: str):
         return await m.answer(out)
     return await m.answer("نتونستم اطلاعات هوا رو پردازش کنم.")
 
-# ---------- وب، خبر و قیمت ----------
+# ================= وب، خبر و قیمت =================
 async def web_search(query: str, max_results: int = 5):
     cached = await get_cache(f"search:{query}")
     if cached:
@@ -326,7 +349,7 @@ async def get_live_prices():
     cache.update({"usd": usd, "gold": gold, "btc": btc, "last_update": time.time()})
     return usd, gold, btc
 
-# ---------- ساخت و ادیت عکس ----------
+# ================= ساخت و ادیت عکس =================
 async def generate_image_pollinations(prompt: str) -> bytes:
     seed = random.randint(1, 999999)
     encoded_prompt = urllib.parse.quote(prompt)
@@ -353,6 +376,7 @@ async def handle_image_creation(m: Message, prompt: str):
                 {"role": "user", "content": prompt}
             ],
             temperature=0.4, max_tokens=100,
+            tools=DUMMY_TOOLS, tool_choice="auto"
         )
         enhanced_prompt = enhance_resp.choices[0].message.content.strip().replace('"', '').replace("'", "")
         img_bytes = await generate_image_pollinations(enhanced_prompt)
@@ -383,7 +407,7 @@ async def handle_image_edit(m: Message, prompt: str, image_bytes: bytes):
     except Exception as e:
         await m.answer(f"خطا در ادیت عکس:\n{str(e)}")
 
-# ---------- دستورات ----------
+# ================= دستورات پایه =================
 @dp.message(F.text == "/start")
 async def start(m: Message):
     await add_user(m.from_user.id)
@@ -396,6 +420,7 @@ async def reset_chat(m: Message):
     await clear_await_city(m.from_user.id)
     await m.answer("حافظه چت پاک شد. از نو شروع کنیم.")
 
+# ================= پنل ادمین =================
 @dp.message(Command("admin"))
 async def admin_panel(m: Message):
     if m.from_user.id != ADMIN_ID:
@@ -471,7 +496,7 @@ async def show_user_chat(m: Message, state: FSMContext):
         text += f"{role}:\n{content}\n\n"
     await m.answer(text[:4000])
 
-# ---------- عکس دریافتی ----------
+# ================= پردازش عکس دریافتی =================
 @dp.message(F.photo)
 async def handle_photo(m: Message):
     async with ChatActionSender.typing(bot=bot, chat_id=m.chat.id):
@@ -499,7 +524,7 @@ async def handle_photo(m: Message):
         except Exception as e:
             await m.answer(f"خطا در پردازش عکس:\n{str(e)}")
 
-# ---------- متن ----------
+# ================= پردازش متن =================
 @dp.message(F.text)
 async def handle_text(m: Message, state: FSMContext):
     current_state = await state.get_state()
@@ -631,25 +656,28 @@ async def process_text(m: Message, text: str):
         combined_system = SYSTEM_PROMPT + name_instruction + live_info + web_context
         
         messages = [{"role": "system", "content": combined_system}] + history + [
-            {"role": "system", "content": "یادآوری: تو سینا هستی، آروم و خودی. اگر اطلاعات وب یا هواشناسی بالا هست ازش استفاده کن. جواب کوتاه و طبیعی بده."}
+            {"role": "system", "content": "یادآوری بسیار مهم: تو سینا هستی، آروم و خودی. هیچ ابزاری (Tool) در دسترس تو نیست و نباید هیچ ابزاری صدا بزنی. تمام اطلاعات لازم از قبل در متن بالا به تو داده شده است. اگر اطلاعات وب یا هواشناسی بالا هست ازش استفاده کن. فقط و فقط متن فارسی طبیعی و کوتاه جواب بده."}
         ]
 
+        bot_msg = await m.answer("...Thinking")
         try:
-            bot_msg = await m.answer("...Thinking")
             stream = await client.chat.completions.create(
                 model="openai/gpt-oss-120b", 
                 messages=messages, 
                 temperature=0.65, 
                 max_tokens=800,
                 stream=True,
-                tools=[],
+                tools=DUMMY_TOOLS,
                 tool_choice="auto"
             )
             full_text = ""
             last_edit_time = time.time()
             async for chunk in stream:
-                if chunk.choices[0].delta.content:
-                    full_text += chunk.choices[0].delta.content
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                if delta and getattr(delta, "content", None):
+                    full_text += delta.content
                     if time.time() - last_edit_time > 1.0:
                         try:
                             await bot_msg.edit_text(full_text + " ✍️")
@@ -685,23 +713,29 @@ async def process_text(m: Message, text: str):
                     except Exception as e: print(f"TTS Error: {e}")
         except Exception as e:
             print(f"Stream error: {e}")
-            # Fallback بدون استریم
+            # تلاش مجدد بدون استریم و با پیام سیستمی سخت‌گیرانه‌تر
             try:
+                fallback_messages = messages + [
+                    {"role": "system", "content": "پاسخ را مستقیم و فقط به صورت متن ساده بنویس. هیچ tool call یا ساختار JSON تولید نکن."}
+                ]
                 resp = await client.chat.completions.create(
                     model="openai/gpt-oss-120b",
-                    messages=messages,
+                    messages=fallback_messages,
                     temperature=0.65,
                     max_tokens=800,
-                    tools=[],
+                    tools=DUMMY_TOOLS,
                     tool_choice="auto"
                 )
                 full_text = resp.choices[0].message.content
+                if not full_text or not full_text.strip():
+                    full_text = "الان متوجه نشدم، یه بار دیگه بگو."
                 await bot_msg.edit_text(full_text)
                 try: await save_msg(uid, "assistant", full_text)
                 except: pass
             except Exception as e2:
-                await m.answer(f"خطای هوش مصنوعی:\n{str(e2)}")
+                await bot_msg.edit_text(f"خطای هوش مصنوعی:\n{str(e2)}")
 
+# ================= پردازش ویس دریافتی =================
 @dp.message(F.voice)
 async def handle_voice(m: Message):
     status = await redis.get("bot_status")
@@ -722,6 +756,7 @@ async def handle_voice(m: Message):
         except Exception as e:
             await m.answer(f"خطا در پردازش ویس:\n{str(e)}")
 
+# ================= اجرای ربات =================
 async def main():
     port = int(os.getenv("PORT", 8080))
     app = web.Application()
