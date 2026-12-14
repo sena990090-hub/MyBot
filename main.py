@@ -64,7 +64,46 @@ def clean_text(text):
         text = text.replace(word, digit)
     return text
 
-# ---------- مدیریت شهر کاربر در حافظه ----------
+# ---------- مدیریت شهر کاربر و انتظار برای شهر ----------
+IRAN_CITIES = [
+    "تهران","اراک","مشهد","اصفهان","شیراز","تبریز","کرج","قم","اهواز","کرمانشاه",
+    "رشت","یزد","کرمان","بندرعباس","زاهدان","ارومیه","ساری","گرگان","بجنورد","بیرجند",
+    "بوشهر","ایلام","سنندج","همدان","زنجان","قزوین","خرم‌آباد","خرم آباد","شهرکرد","یاسوج",
+    "سمنان","اردبیل","کاشان","دزفول","آبادان","خرمشهر","ملایر","بروجرد","ساوه","نجف‌آباد",
+    "شاهرود","سبزوار","نیشابور","بابل","آمل","لاهیجان","انزلی","بندر انزلی","چالوس","نوشهر",
+    "رامسر","قائم‌شهر","قائم شهر","خوی","مراغه","قزوین","کیش","قشم","ماسال","رودسر","لنگرود"
+]
+
+def translate_weather_desc(desc: str) -> str:
+    d = desc.lower()
+    mapping = [
+        ("patchy rain nearby", "باران پراکنده در اطراف"),
+        ("light rain shower", "رگبار سبک باران"),
+        ("moderate rain", "باران متوسط"),
+        ("heavy rain", "باران شدید"),
+        ("light rain", "باران سبک"),
+        ("patchy snow nearby", "برف پراکنده در اطراف"),
+        ("light snow", "برف سبک"),
+        ("moderate snow", "برف متوسط"),
+        ("heavy snow", "برف شدید"),
+        ("blowing snow", "کولاک برف"),
+        ("blizzard", "کولاک شدید"),
+        ("mist", "مه رقیق"),
+        ("fog", "مه"),
+        ("freezing fog", "مه یخ‌زده"),
+        ("overcast", "کاملاً ابری"),
+        ("cloudy", "ابری"),
+        ("partly cloudy", "نیمه‌ابری"),
+        ("sunny", "آفتابی"),
+        ("clear", "صاف"),
+        ("thundery outbreaks", "رعد و برق"),
+        ("patchy light rain", "باران سبک پراکنده"),
+    ]
+    for en, fa in mapping:
+        if en in d:
+            return fa
+    return desc
+
 async def set_user_city(uid, city):
     if redis:
         await redis.set(f"city:{uid}", city)
@@ -76,7 +115,134 @@ async def get_user_city(uid):
             return val.decode('utf-8') if isinstance(val, bytes) else val
     return None
 
-# ---------- وب، خبر و آب‌وهوا ----------
+async def set_await_city(uid):
+    if redis:
+        await redis.set(f"await_city:{uid}", "1", ex=300)
+
+async def is_await_city(uid):
+    if redis:
+        val = await redis.get(f"await_city:{uid}")
+        return bool(val)
+    return False
+
+async def clear_await_city(uid):
+    if redis:
+        await redis.delete(f"await_city:{uid}")
+
+def extract_city(text: str):
+    t = text.strip()
+    for city in IRAN_CITIES:
+        if city in t:
+            return city
+    # الگو: من در شهر اراکم / من اراکم / شهرم اراکه
+    m = re.search(r"من\s+(?:در\s+|توی\s+|تو\s+|از\s+)?(?:شهر\s+)?([آ-ی‌]+?)(?:م|ام| هستم| زندگی می‌کنم| ساکنم)?$", t)
+    if m:
+        cand = m.group(1)
+        if len(cand) >= 3 and cand not in ["خوبم","بد نیستم","اینجام","تنهام","گیجم"]:
+            return cand
+    m2 = re.search(r"شهرم\s+([آ-ی‌]+)", t)
+    if m2:
+        return m2.group(1)
+    if len(t.split()) == 1 and len(t) >= 3 and re.match(r"^[آ-ی‌]+$", t) and t not in ["سلام","خوبی","چطوری","خوبه","اوکی","نمیدونم"]:
+        return t
+    return None
+
+# ---------- هواشناسی فارسی و پیش‌بینی ۳ روزه ----------
+async def fetch_weather_json(city: str):
+    url = f"https://wttr.in/{urllib.parse.quote(city)}?format=j1&lang=fa"
+    headers = {"User-Agent": "Mozilla/5.0"}
+    try:
+        async with aiohttp.ClientSession(headers=headers) as session:
+            async with session.get(url, timeout=10) as resp:
+                if resp.status == 200:
+                    txt = await resp.text()
+                    if "Unknown location" in txt or "Sorry" in txt:
+                        return None
+                    return json.loads(txt)
+    except Exception as e:
+        print(f"Weather fetch error: {e}")
+    return None
+
+def format_weather_fa(city: str, data: dict, ask_forecast: bool = False):
+    cc_list = data.get("current_condition", [])
+    if not cc_list:
+        return None
+    cc = cc_list[0]
+    temp_c = cc.get("temp_C", "?")
+    feels_c = cc.get("FeelsLikeC", temp_c)
+    wind_kmh = cc.get("windspeedKmph", "?")
+    humidity = cc.get("humidity", "?")
+    
+    desc = ""
+    if cc.get("lang_fa"):
+        desc = cc["lang_fa"][0].get("value", "")
+    elif cc.get("weatherDesc"):
+        desc = translate_weather_desc(cc["weatherDesc"][0].get("value", ""))
+        
+    current_text = (
+        f"هوای {city}:\n"
+        f"🌡 دما: {temp_c}°C (حس می‌شود {feels_c}°C)\n"
+        f"☁️ وضعیت: {desc}\n"
+        f"💨 باد: {wind_kmh} کیلومتر بر ساعت\n"
+        f"💧 رطوبت: {humidity}٪"
+    )
+    
+    # پیش‌بینی ۳ روزه (برف/باران)
+    days = data.get("weather", [])
+    day_names = ["امروز", "فردا", "پس‌فردا"]
+    snow_events = []
+    rain_events = []
+    general_forecast = []
+    
+    for idx, d in enumerate(days[:3]):
+        dname = day_names[idx] if idx < 3 else d.get("date", "")
+        max_t = d.get("maxtempC", "?")
+        min_t = d.get("mintempC", "?")
+        general_forecast.append(f"• {dname}: {min_t} تا {max_t}°C")
+        
+        for h in d.get("hourly", []):
+            t_str = h.get("time", "0")
+            try:
+                hour = int(t_str) // 100
+            except:
+                hour = 0
+            snow_ch = int(h.get("chanceofsnow", 0) or 0)
+            rain_ch = int(h.get("chanceofrain", 0) or 0)
+            temp = h.get("tempC", "?")
+            h_desc = ""
+            if h.get("lang_fa"):
+                h_desc = h["lang_fa"][0].get("value", "")
+            elif h.get("weatherDesc"):
+                h_desc = translate_weather_desc(h["weatherDesc"][0].get("value", ""))
+            if snow_ch >= 30:
+                snow_events.append(f"❄️ {dname} ساعت {hour}: احتمال {snow_ch}٪ (دما {temp}°C - {h_desc})")
+            if rain_ch >= 40:
+                rain_events.append(f"🌧 {dname} ساعت {hour}: احتمال {rain_ch}٪ (دما {temp}°C - {h_desc})")
+                
+    forecast_text = ""
+    if ask_forecast:
+        parts = [current_text, "\n📅 پیش‌بینی کلی ۳ روز آینده:"] + general_forecast
+        if snow_events:
+            parts.append("\n❄️ زمان‌های محتمل برف:\n" + "\n".join(snow_events[:5]))
+        else:
+            parts.append("\n❄️ در ۳ روز آینده احتمال برف قابل‌توجهی نیست.")
+        if rain_events:
+            parts.append("\n🌧 زمان‌های محتمل باران:\n" + "\n".join(rain_events[:4]))
+        forecast_text = "\n".join(parts)
+    return forecast_text if ask_forecast else current_text
+
+async def handle_weather_request(m: Message, text: str, city: str):
+    data = await fetch_weather_json(city)
+    if not data:
+        return await m.answer(f"متاسفانه اطلاعات هوای {city} رو پیدا نکردم. مطمئنی اسم شهر درسته؟")
+    await set_user_city(m.from_user.id, city)
+    ask_forecast = any(w in text for w in ["برف", "بارون", "باران", "پیش‌بینی", "کی"])
+    out = format_weather_fa(city, data, ask_forecast=ask_forecast)
+    if out:
+        return await m.answer(out)
+    return await m.answer("نتونستم اطلاعات هوا رو پردازش کنم.")
+
+# ---------- وب، خبر و قیمت ----------
 async def web_search(query: str, max_results: int = 5):
     cached = await get_cache(f"search:{query}")
     if cached:
@@ -113,46 +279,57 @@ async def get_latest_news(topic: str = "ایران"):
         print(f"News error: {e}")
     return ""
 
-async def get_weather(city: str):
-    try:
-        url = f"https://wttr.in/{urllib.parse.quote(city)}?format=%C+%t+%w&lang=fa"
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url, timeout=5) as resp:
-                if resp.status == 200:
-                    txt = await resp.text()
-                    if txt and "Unknown" not in txt and "Sorry" not in txt:
-                        return txt.strip()
-    except:
-        pass
-    return ""
-
 async def get_live_prices():
     global cache
     if time.time() - cache["last_update"] < 60:
         return cache["usd"], cache["gold"], cache["btc"]
     usd, gold, btc = None, None, None
-    async with aiohttp.ClientSession() as session:
+    headers = {"User-Agent": "Mozilla/5.0"}
+    async with aiohttp.ClientSession(headers=headers) as session:
+        # تلاش برای نرخ دلار/تتر به تومان (چند منبع برای عبور از محدودیت سرور خارجی)
         try:
-            async with session.get("https://api.nobitex.ir/v2/orderbook/USDTIRT", timeout=3) as resp:
-                if resp.status == 200: usd = float((await resp.json())['lastTradePrice']) / 10
+            async with session.get("https://api.tetherland.com/currencies", timeout=5) as resp:
+                if resp.status == 200:
+                    d = await resp.json()
+                    usd = float(d["data"]["currencies"]["USDT"]["price"])
         except: pass
         if not usd:
             try:
-                async with session.get("https://api.bitpin.ir/v1/market/ticker/?symbol=USDT_IRT", timeout=3) as resp:
-                    if resp.status == 200: usd = float((await resp.json())[0]['price'])
+                async with session.get("https://api.nobitex.ir/v2/orderbook/USDTIRT", timeout=4) as resp:
+                    if resp.status == 200:
+                        d = await resp.json()
+                        usd = float(d["lastTradePrice"]) / 10
             except: pass
+        if not usd:
+            try:
+                async with session.get("https://api.bitpin.ir/v1/market/ticker/?symbol=USDT_IRT", timeout=4) as resp:
+                    if resp.status == 200:
+                        d = await resp.json()
+                        usd = float(d[0]["price"])
+            except: pass
+        if not usd:
+            try:
+                async with session.get("https://api.wallex.ir/v1/markets/USDTIRT", timeout=4) as resp:
+                    if resp.status == 200:
+                        d = await resp.json()
+                        usd = float(d["result"]["stats"]["lastPrice"])
+            except: pass
+
         try:
-            async with session.get("https://api.gold-api.com/price/XAU", timeout=3) as resp:
-                if resp.status == 200: gold = float((await resp.json())['price'])
+            async with session.get("https://api.gold-api.com/price/XAU", timeout=4) as resp:
+                if resp.status == 200:
+                    gold = float((await resp.json())["price"])
         except: pass
         try:
-            async with session.get("https://api.coinbase.com/v2/prices/BTC-USD/spot", timeout=3) as resp:
-                if resp.status == 200: btc = float((await resp.json())['data']['amount'])
+            async with session.get("https://api.coinbase.com/v2/prices/BTC-USD/spot", timeout=4) as resp:
+                if resp.status == 200:
+                    btc = float((await resp.json())["data"]["amount"])
         except: pass
+
     cache.update({"usd": usd, "gold": gold, "btc": btc, "last_update": time.time()})
     return usd, gold, btc
 
-# ---------- عکس ----------
+# ---------- ساخت و ادیت عکس ----------
 async def generate_image_pollinations(prompt: str) -> bytes:
     seed = random.randint(1, 999999)
     encoded_prompt = urllib.parse.quote(prompt)
@@ -213,11 +390,13 @@ async def handle_image_edit(m: Message, prompt: str, image_bytes: bytes):
 @dp.message(F.text == "/start")
 async def start(m: Message):
     await add_user(m.from_user.id)
+    await clear_await_city(m.from_user.id)
     await m.answer("سلام من سینا هستم میتونی با من صحبت کنی")
 
 @dp.message(Command("reset"))
 async def reset_chat(m: Message):
     await clear_history(m.from_user.id)
+    await clear_await_city(m.from_user.id)
     await m.answer("حافظه چت پاک شد. از نو شروع کنیم.")
 
 @dp.message(Command("admin"))
@@ -369,45 +548,36 @@ async def handle_text(m: Message, state: FSMContext):
             await handle_image_creation(m, prompt)
         return
 
+    # اگر ربات منتظر اسم شهر بود
+    if await is_await_city(uid):
+        city = extract_city(text)
+        if city:
+            await clear_await_city(uid)
+            await handle_weather_request(m, text + " هوا برف باران پیش‌بینی", city)
+            return
+
     await process_text(m, text)
 
 async def process_text(m: Message, text: str):
     uid = m.from_user.id
     async with ChatActionSender.typing(bot=bot, chat_id=m.chat.id):
-        # ۱. هواشناسی هوشمند با پشتیبانی از «اینجا» و شهر ذخیره‌شده
-        if any(k in text for k in ["هوا", "دما", "دمای", "سردمه", "گرممه"]):
-            # جستجوی اسم شهر توی جمله
-            city = None
-            for marker in ["هوای", "هوا", "دمای", "دما"]:
-                if marker in text:
-                    after = text.split(marker, 1)[1].strip()
-                    after = re.sub(r"اینجا|چقدره|چطوره|چنده|آخه|خیلی|سردمه|گرممه|\؟|\?", " ", after).strip()
-                    words = after.split()
-                    if words:
-                        candidate = words[0]
-                        if len(candidate) > 1 and candidate not in ["اینجا", "آب", "من"]:
-                            city = candidate
-                            break
-            
-            if city:
-                await set_user_city(uid, city)
-            else:
+        # ۱. هواشناسی
+        weather_keywords = ["هوا", "دما", "دمای", "سردمه", "گرممه", "برف", "بارون", "باران", "پیش‌بینی"]
+        if any(k in text for k in weather_keywords):
+            city = extract_city(text)
+            if not city:
                 city = await get_user_city(uid)
-            
             if city:
-                weather = await get_weather(city)
-                if weather:
-                    empathy = ""
-                    if "سردمه" in text:
-                        empathy = "یه لباس گرم بپوش تا سرما نخوری. "
-                    elif "گرممه" in text:
-                        empathy = "یه آب خنک بخور و خودت رو خنک کن. "
-                    return await m.answer(f"{empathy}هوای {city}:\n{weather}")
-            
-            # اگر شهر معلوم نیست یا پیدا نشد
-            if "سردمه" in text and not any(k in text for k in ["چقدر", "چنده", "چطوره"]):
-                return await m.answer("پس یه لباس گرم بپوش و یه چای گرم بخور، سرما نخوری. کجایی که هوات رو چک کنم؟")
-            return await m.answer("لباس گرم بپوش تا سرما نخوری. راستی کجایی که دما و هوای شهرت رو برات چک کنم؟")
+                await handle_weather_request(m, text, city)
+                return
+            # اگر شهر معلوم نبود
+            await set_await_city(uid)
+            empathy = ""
+            if "سردمه" in text:
+                empathy = "پس یه لباس گرم بپوش و یه چای گرم بخور، سرما نخوری. "
+            elif "گرممه" in text:
+                empathy = "یه آب خنک بخور و یه جای خنک بشین. "
+            return await m.answer(f"{empathy}راستی کجایی؟ اسم شهرت رو بگو تا دما و هوای شهرت (و زمان برف/باران) رو دقیق چک کنم.")
 
         # ۲. قیمت‌ها
         usd, gold, btc = await get_live_prices()
@@ -466,7 +636,7 @@ async def process_text(m: Message, text: str):
         combined_system = SYSTEM_PROMPT + name_instruction + live_info + web_context
         
         messages = [{"role": "system", "content": combined_system}] + history + [
-            {"role": "system", "content": "یادآوری: تو سینا هستی، آروم و خودی. اگر اطلاعات وب در بالا هست، ازش استفاده کن. جواب کوتاه و طبیعی بده."}
+            {"role": "system", "content": "یادآوری: تو سینا هستی، آروم و خودی. اگر اطلاعات وب یا هواشناسی بالا هست ازش استفاده کن. جواب کوتاه و طبیعی بده."}
         ]
 
         try:
