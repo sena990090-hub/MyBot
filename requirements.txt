@@ -6,4 +6,6 @@ upstash-redis
 edge-tts
 pydub
 imageio-ffmpeg
-audioop-lts
+requests
+ddgs
+beautifulsoup4
