@@ -44,7 +44,6 @@ async def get_history(user_id, limit=10):
     history = json.loads(history_str)
     return history[-limit:]
 
-# برای ادمین: خواندن کامل تاریخچه (تا ۵۰ پیام آخر)
 async def get_full_history(user_id, limit=50):
     if not redis: return []
     key = f"chat:{user_id}"
@@ -66,4 +65,16 @@ async def get_bot_name(user_id):
         name = await redis.get(f"bot_name:{user_id}")
         if name:
             return name.decode('utf-8') if isinstance(name, bytes) else name
+    return None
+
+# ---------- کش جستجو و اخبار ----------
+async def set_cache(key: str, value: str, ex: int = 300):
+    if redis:
+        await redis.set(f"cache:{key}", value, ex=ex)
+
+async def get_cache(key: str):
+    if redis:
+        val = await redis.get(f"cache:{key}")
+        if val:
+            return val.decode('utf-8') if isinstance(val, bytes) else val
     return None
