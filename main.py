@@ -134,7 +134,6 @@ def extract_city(text: str):
     for city in IRAN_CITIES:
         if city in t:
             return city
-    # الگو: من در شهر اراکم / من اراکم / شهرم اراکه
     m = re.search(r"من\s+(?:در\s+|توی\s+|تو\s+|از\s+)?(?:شهر\s+)?([آ-ی‌]+?)(?:م|ام| هستم| زندگی می‌کنم| ساکنم)?$", t)
     if m:
         cand = m.group(1)
@@ -187,7 +186,6 @@ def format_weather_fa(city: str, data: dict, ask_forecast: bool = False):
         f"💧 رطوبت: {humidity}٪"
     )
     
-    # پیش‌بینی ۳ روزه (برف/باران)
     days = data.get("weather", [])
     day_names = ["امروز", "فردا", "پس‌فردا"]
     snow_events = []
@@ -286,7 +284,6 @@ async def get_live_prices():
     usd, gold, btc = None, None, None
     headers = {"User-Agent": "Mozilla/5.0"}
     async with aiohttp.ClientSession(headers=headers) as session:
-        # تلاش برای نرخ دلار/تتر به تومان (چند منبع برای عبور از محدودیت سرور خارجی)
         try:
             async with session.get("https://api.tetherland.com/currencies", timeout=5) as resp:
                 if resp.status == 200:
@@ -548,7 +545,6 @@ async def handle_text(m: Message, state: FSMContext):
             await handle_image_creation(m, prompt)
         return
 
-    # اگر ربات منتظر اسم شهر بود
     if await is_await_city(uid):
         city = extract_city(text)
         if city:
@@ -570,7 +566,6 @@ async def process_text(m: Message, text: str):
             if city:
                 await handle_weather_request(m, text, city)
                 return
-            # اگر شهر معلوم نبود
             await set_await_city(uid)
             empathy = ""
             if "سردمه" in text:
@@ -646,7 +641,9 @@ async def process_text(m: Message, text: str):
                 messages=messages, 
                 temperature=0.65, 
                 max_tokens=800,
-                stream=True
+                stream=True,
+                tools=[],
+                tool_choice="auto"
             )
             full_text = ""
             last_edit_time = time.time()
@@ -687,7 +684,23 @@ async def process_text(m: Message, text: str):
                         return
                     except Exception as e: print(f"TTS Error: {e}")
         except Exception as e:
-            await m.answer(f"خطای هوش مصنوعی:\n{str(e)}")
+            print(f"Stream error: {e}")
+            # Fallback بدون استریم
+            try:
+                resp = await client.chat.completions.create(
+                    model="openai/gpt-oss-120b",
+                    messages=messages,
+                    temperature=0.65,
+                    max_tokens=800,
+                    tools=[],
+                    tool_choice="auto"
+                )
+                full_text = resp.choices[0].message.content
+                await bot_msg.edit_text(full_text)
+                try: await save_msg(uid, "assistant", full_text)
+                except: pass
+            except Exception as e2:
+                await m.answer(f"خطای هوش مصنوعی:\n{str(e2)}")
 
 @dp.message(F.voice)
 async def handle_voice(m: Message):
