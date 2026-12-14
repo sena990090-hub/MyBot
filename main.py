@@ -36,18 +36,22 @@ class AdminStates(StatesGroup):
 async def handle(request):
     return web.Response(text="Bot is running successfully!")
 
+# ================= تنظیم منوی تلگرام =================
 async def set_commands(bot: Bot):
+    # منوی کاربران عادی: استارت + ریست
     commands_default = [
-        BotCommand(command="start", description="شروع مجدد ربات 🌱"),
-        BotCommand(command="reset", description="پاک کردن حافظه چت 🔄")
+        BotCommand(command="start", description="شروع مجدد ربات"),
+        BotCommand(command="reset", description="ریست چت و پاک کردن حافظه")
     ]
     await bot.set_my_commands(commands=commands_default, scope=BotCommandScopeDefault())
+
+    # منوی ادمین: استارت + ریست + پنل ادمین
     if ADMIN_ID != 0:
         try:
             commands_admin = [
-                BotCommand(command="start", description="شروع مجدد ربات 🌱"),
-                BotCommand(command="reset", description="پاک کردن حافظه چت 🔄"),
-                BotCommand(command="admin", description="👨‍💻 پنل مدیریت")
+                BotCommand(command="start", description="شروع مجدد ربات"),
+                BotCommand(command="reset", description="ریست چت و پاک کردن حافظه"),
+                BotCommand(command="admin", description="پنل مدیریت")
             ]
             await bot.set_my_commands(commands=commands_admin, scope=BotCommandScopeChat(chat_id=ADMIN_ID))
         except Exception as e:
@@ -157,7 +161,7 @@ async def start(m: Message):
 @dp.message(Command("reset"))
 async def reset_chat(m: Message):
     await clear_history(m.from_user.id)
-    await m.answer("تاریخچه چت پاک شد. از نو شروع کنیم.")
+    await m.answer("حافظه چت پاک شد. از نو شروع کنیم.")
 
 @dp.message(Command("admin"))
 async def admin_panel(m: Message):
@@ -324,7 +328,6 @@ async def process_text(m: Message, text: str):
         
         combined_system = SYSTEM_PROMPT + name_instruction + live_info
         
-        # تکنیک قفل شخصیت بعد از تاریخچه برای جلوگیری از تقلید از پیام‌های قدیمی
         messages = [{"role": "system", "content": combined_system}] + history + [
             {"role": "system", "content": "یادآوری مهم: تو سینا هستی، آروم و خودی. دقیق به معنی جمله آخر کاربر فکر کن و کوتاه و طبیعی جواب بده. از قربونت زیاد، سوال تکراری، لحن جمع و توضیح دادن درباره خودت پرهیز کن."}
         ]
@@ -335,7 +338,7 @@ async def process_text(m: Message, text: str):
                 model="openai/gpt-oss-120b", 
                 messages=messages, 
                 temperature=0.65, 
-                max_tokens=800, # افزایش طول جواب برای هوش و تحلیل عمیق‌تر
+                max_tokens=800,
                 stream=True
             )
             full_text = ""
