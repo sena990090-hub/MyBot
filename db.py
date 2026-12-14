@@ -44,6 +44,15 @@ async def get_history(user_id, limit=10):
     history = json.loads(history_str)
     return history[-limit:]
 
+# برای ادمین: خواندن کامل تاریخچه (تا ۵۰ پیام آخر)
+async def get_full_history(user_id, limit=50):
+    if not redis: return []
+    key = f"chat:{user_id}"
+    history_str = await redis.get(key)
+    if not history_str: return []
+    history = json.loads(history_str)
+    return history[-limit:]
+
 async def clear_history(user_id):
     if redis:
         await redis.delete(f"chat:{user_id}")
