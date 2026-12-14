@@ -44,7 +44,10 @@ async def get_history(user_id, limit=10):
     history = json.loads(history_str)
     return history[-limit:]
 
-# توابع جدید برای اسم دلخواه
+async def clear_history(user_id):
+    if redis:
+        await redis.delete(f"chat:{user_id}")
+
 async def set_bot_name(user_id, name):
     if redis:
         await redis.set(f"bot_name:{user_id}", name)
