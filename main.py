@@ -1,4 +1,4 @@
-import asyncio, os, base64, aiohttp, time, re, urllib.parse, random
+import asyncio, os, base64, aiohttp, time, re, urllib.parse, random, xml.etree.ElementTree as ET
 from dotenv import load_dotenv
 from aiogram import Bot, Dispatcher, F
 from aiogram.types import Message, FSInputFile, BotCommand, BotCommandScopeDefault, BotCommandScopeChat, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
@@ -12,8 +12,9 @@ from aiohttp import web
 import edge_tts
 from pydub import AudioSegment
 import imageio_ffmpeg
+from ddgs import DDGS
 
-from db import init_db, save_msg, get_history, get_full_history, clear_history, add_user, get_users_count, get_all_users, set_bot_name, get_bot_name, redis
+from db import init_db, save_msg, get_history, get_full_history, clear_history, add_user, get_users_count, get_all_users, set_bot_name, get_bot_name, redis, set_cache, get_cache
 from prompts import SYSTEM_PROMPT
 
 load_dotenv()
@@ -56,6 +57,57 @@ async def set_commands(bot: Bot):
         except Exception as e:
             print(f"Could not set admin menu: {e}")
 
+# ================= ابزارهای وب، خبر و آب‌وهوا =================
+async def web_search(query: str, max_results: int = 5):
+    cached = await get_cache(f"search:{query}")
+    if cached:
+        return json.loads(cached)
+    try:
+        def _search():
+            with DDGS() as ddgs:
+                return list(ddgs.text(query, max_results=max_results))
+        results = await asyncio.to_thread(_search)
+        await set_cache(f"search:{query}", json.dumps(results, ensure_ascii=False), 300)
+        return results
+    except Exception as e:
+        print(f"Web search error: {e}")
+        return []
+
+async def get_latest_news(topic: str = "ایران"):
+    cached = await get_cache(f"news:{topic}")
+    if cached:
+        return cached
+    try:
+        url = f"https://news.google.com/rss/search?q={urllib.parse.quote(topic)}&hl=fa&gl=IR&ceid=IR:fa"
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url, timeout=10) as resp:
+                if resp.status == 200:
+                    xml_text = await resp.text()
+                    root = ET.fromstring(xml_text)
+                    items = root.findall(".//item")[:5]
+                    news_list = []
+                    for item in items:
+                        title = item.findtext("title") or ""
+                        news_list.append(f"• {title}")
+                    result = "\n".join(news_list)
+                    if result:
+                        await set_cache(f"news:{topic}", result, 600)
+                    return result
+    except Exception as e:
+        print(f"News error: {e}")
+    return ""
+
+async def get_weather(city: str):
+    try:
+        url = f"https://wttr.in/{urllib.parse.quote(city)}?format=%C+%t+%w&lang=fa"
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url, timeout=5) as resp:
+                if resp.status == 200:
+                    return await resp.text()
+    except:
+        pass
+    return ""
+
 def clean_text(text):
     persian_digits = "۰۱۲۳۴۵۶۷۸۹"
     english_digits = "0123456789"
@@ -80,11 +132,6 @@ async def get_live_prices():
                 async with session.get("https://api.bitpin.ir/v1/market/ticker/?symbol=USDT_IRT", timeout=3) as resp:
                     if resp.status == 200: usd = float((await resp.json())[0]['price'])
             except: pass
-        if not usd:
-            try:
-                async with session.get("https://api.wallex.ir/v1/markets/USDTIRT", timeout=3) as resp:
-                    if resp.status == 200: usd = float((await resp.json())['result']['stats']['lastPrice'])
-            except: pass
         try:
             async with session.get("https://api.gold-api.com/price/XAU", timeout=3) as resp:
                 if resp.status == 200: gold = float((await resp.json())['price'])
@@ -96,6 +143,7 @@ async def get_live_prices():
     cache.update({"usd": usd, "gold": gold, "btc": btc, "last_update": time.time()})
     return usd, gold, btc
 
+# ================= موتور ساخت عکس =================
 async def generate_image_pollinations(prompt: str) -> bytes:
     seed = random.randint(1, 999999)
     encoded_prompt = urllib.parse.quote(prompt)
@@ -118,7 +166,7 @@ async def handle_image_creation(m: Message, prompt: str):
         enhance_resp = await client.chat.completions.create(
             model="openai/gpt-oss-120b",
             messages=[
-                {"role": "system", "content": "You are a professional AI image prompt translator. Translate the user's Persian request into English. Describe the subject accurately and literally without adding weird styles unless requested. Output ONLY the English translation."},
+                {"role": "system", "content": "You are a professional AI image prompt translator. Translate the user's Persian request into English. Describe the subject accurately and literally. Output ONLY the English translation."},
                 {"role": "user", "content": prompt}
             ],
             temperature=0.4, max_tokens=100,
@@ -209,60 +257,35 @@ async def process_broadcast(m: Message, state: FSMContext):
         except: pass
     await m.answer(f"✅ پیام برای {success} کاربر ارسال شد.")
 
-# ================= خواندن چت کاربران (فقط ادمین) =================
 @dp.callback_query(F.data == "admin_user_chats")
 async def admin_user_chats(call: CallbackQuery, state: FSMContext):
-    if call.from_user.id != ADMIN_ID:
-        return await call.answer("⛔️")
+    if call.from_user.id != ADMIN_ID: return await call.answer("⛔️")
     users = await get_all_users()
-    if not users:
-        return await call.message.answer("هیچ کاربری ثبت نشده.")
-    
+    if not users: return await call.message.answer("هیچ کاربری ثبت نشده.")
     await state.set_state(AdminStates.waiting_for_user_id)
     user_list = "\n".join([f"• {u}" for u in list(users)[:20]])
-    total = len(users)
-    await call.message.answer(
-        f"📜 کاربران موجود ({min(total, 20)} از {total}):\n{user_list}\n\n"
-        "آیدی عددی کاربر مورد نظر رو بفرست تا چتش رو ببینی:\n"
-        "(برای لغو بنویس: cancel)"
-    )
+    await call.message.answer(f"📜 کاربران موجود:\n{user_list}\n\nآیدی عددی کاربر مورد نظر رو بفرست:\n(برای لغو بنویس: cancel)")
 
 @dp.message(AdminStates.waiting_for_user_id)
 async def show_user_chat(m: Message, state: FSMContext):
-    if m.from_user.id != ADMIN_ID:
-        return
+    if m.from_user.id != ADMIN_ID: return
     if m.text.strip().lower() == "cancel":
         await state.clear()
         return await m.answer("لغو شد.")
-    
-    try:
-        target_id = int(m.text.strip())
-    except:
-        return await m.answer("آیدی باید فقط عدد باشه. دوباره بفرست یا cancel بزن.")
-    
+    try: target_id = int(m.text.strip())
+    except: return await m.answer("آیدی باید عدد باشه.")
     await state.clear()
     history = await get_full_history(target_id, limit=50)
-    if not history:
-        return await m.answer(f"چتی برای کاربر {target_id} پیدا نشد.")
-    
+    if not history: return await m.answer(f"چتی برای {target_id} پیدا نشد.")
     custom_name = await get_bot_name(target_id)
-    
     text = f"📜 چت کاربر `{target_id}`"
-    if custom_name:
-        text += f"\n📝 نام ربات برای این کاربر: {custom_name}"
-    text += f"\n💬 تعداد پیام‌های ذخیره‌شده: {len(history)}\n\n"
-    
+    if custom_name: text += f"\n📝 نام ربات: {custom_name}"
+    text += f"\n💬 تعداد پیام‌ها: {len(history)}\n\n"
     for msg in history[-25:]:
         role = "👤 کاربر" if msg["role"] == "user" else "🤖 سینا"
-        content = msg["content"]
-        if len(content) > 300:
-            content = content[:300] + "..."
+        content = msg["content"][:300] + ("..." if len(msg["content"]) > 300 else "")
         text += f"{role}:\n{content}\n\n"
-    
-    if len(text) > 4000:
-        text = text[:4000] + "\n\n... (طولانی شد، بقیه حذف شد)"
-    
-    await m.answer(text)
+    await m.answer(text[:4000])
 
 # ================= پردازش عکس =================
 @dp.message(F.photo)
@@ -295,7 +318,6 @@ async def handle_photo(m: Message):
 # ================= پردازش متن =================
 @dp.message(F.text)
 async def handle_text(m: Message, state: FSMContext):
-    # اگه ادمین توی حالت انتظار برای آیدی هست، بذار state handler کارش رو بکنه
     current_state = await state.get_state()
     if current_state == AdminStates.waiting_for_user_id.state:
         return await show_user_chat(m, state)
@@ -335,8 +357,7 @@ async def handle_text(m: Message, state: FSMContext):
             for word in ["عکس", "تصویر", "بساز", "بکش", "تولید", "برام", "خودت", "یه", "یک", "درست", "کن", "طراحی", "رسم"]:
                 prompt = prompt.replace(word, "")
             prompt = prompt.strip()
-            if not prompt:
-                return await m.answer("موضوع عکس رو هم بگو. مثلاً: «عکس گربه با لباس قرمز»")
+            if not prompt: return await m.answer("موضوع عکس رو هم بگو.")
             await handle_image_creation(m, prompt)
         return
 
@@ -345,18 +366,16 @@ async def handle_text(m: Message, state: FSMContext):
 async def process_text(m: Message, text: str):
     uid = m.from_user.id
     async with ChatActionSender.typing(bot=bot, chat_id=m.chat.id):
+        # ۱. هوا
         if "هوا" in text:
             words = text.replace("هوا", "").replace("چطوره", "").replace("؟", "").strip().split()
-            city = words[-1] if words else "Tehran" 
-            try:
-                async with aiohttp.ClientSession() as session:
-                    async with session.get(f"https://wttr.in/{city}?format=%C+%t+%w&lang=fa", timeout=5) as response:
-                        if response.status == 200:
-                            weather = await response.text()
-                            return await m.answer(f"هوای {city}:\n{weather}")
-            except: pass
+            city = words[-1] if words else "Tehran"
+            weather = await get_weather(city)
+            if weather:
+                return await m.answer(f"هوای {city}:\n{weather}")
             return await m.answer("نتونستم هوای این شهر رو پیدا کنم.")
 
+        # ۲. قیمت‌ها
         usd, gold, btc = await get_live_prices()
         clean_query = clean_text(text)
         if any(k in clean_query for k in ["قیمت", "چنده", "چقدر", "دلار", "طلا", "بیت", "تتر", "تومان"]):
@@ -382,6 +401,28 @@ async def process_text(m: Message, text: str):
             if ("دلار" in clean_query or "تتر" in clean_query) and usd:
                 return await m.answer(f"قیمت دلار:\n{usd:,.0f} تومان")
 
+        # ۳. جستجوی وب و خبر (اگر کاربر درخواست کرد)
+        is_web_request = any(w in text for w in ["جستجو", "سرچ", "بگرد", "پیدا کن", "خبر", "اخبار", "آنلاین"])
+        web_context = ""
+        if is_web_request:
+            # اگر کلمه خبر بود، اخبار بگیر
+            if any(w in text for w in ["خبر", "اخبار"]):
+                topic = text.replace("خبر", "").replace("اخبار", "").replace("بگو", "").replace("بده", "").strip()
+                if not topic: topic = "ایران"
+                news = await get_latest_news(topic)
+                if news:
+                    web_context = f"\n[اخبار لحظه‌ای درباره {topic}]:\n{news}\n"
+            else:
+                query = text.replace("جستجو", "").replace("سرچ", "").replace("بگرد", "").replace("پیدا کن", "").replace("آنلاین", "").strip()
+                if query:
+                    results = await web_search(query)
+                    if results:
+                        lines = []
+                        for r in results:
+                            lines.append(f"- {r.get('title', '')}: {r.get('body', '')[:200]}")
+                        web_context = f"\n[نتایج جستجوی وب برای '{query}']:\n" + "\n".join(lines) + "\n"
+
+        # ۴. چت عادی (با حافظه)
         try:
             await save_msg(uid, "user", text)
             history = await get_history(uid)
@@ -392,10 +433,10 @@ async def process_text(m: Message, text: str):
         name_instruction = f"\n[نام فعلی تو برای این کاربر {custom_name} است. خودت را با این نام معرفی کن.]" if custom_name else ""
         live_info = f"\n[اطلاعات لحظه‌ای: دلار={usd} تومان، انس طلا={gold} دلار، بیت‌کوین={btc} دلار]"
         
-        combined_system = SYSTEM_PROMPT + name_instruction + live_info
+        combined_system = SYSTEM_PROMPT + name_instruction + live_info + web_context
         
         messages = [{"role": "system", "content": combined_system}] + history + [
-            {"role": "system", "content": "یادآوری مهم: تو سینا هستی، آروم و خودی. دقیق به معنی جمله آخر کاربر فکر کن و کوتاه و طبیعی جواب بده. از قربونت زیاد، سوال تکراری، لحن جمع و توضیح دادن درباره خودت پرهیز کن."}
+            {"role": "system", "content": "یادآوری: تو سینا هستی، آروم و خودی. اگر اطلاعات وب در بالا هست، ازش استفاده کن. جواب کوتاه و طبیعی بده."}
         ]
 
         try:
