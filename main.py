@@ -112,9 +112,8 @@ async def generate_image_pollinations(prompt: str) -> bytes:
     raise Exception("سرور عکس‌ساز شلوغ است. لطفا دوباره تلاش کنید.")
 
 async def handle_image_creation(m: Message, prompt: str):
-    await m.answer("⏳ در حال طراحی عکس با موتور FLUX (ممکن است تا ۱ دقیقه طول بکشد)...")
+    await m.answer("⏳ در حال طراحی عکس (ممکن است تا ۱ دقیقه طول بکشد)...")
     try:
-        # ترجمه دقیق به انگلیسی
         enhance_resp = await client.chat.completions.create(
             model="openai/gpt-oss-120b",
             messages=[
@@ -124,7 +123,6 @@ async def handle_image_creation(m: Message, prompt: str):
             temperature=0.4, max_tokens=100,
         )
         enhanced_prompt = enhance_resp.choices[0].message.content.strip().replace('"', '').replace("'", "")
-        print(f"Original: {prompt} | Translated: {enhanced_prompt}")
         
         img_bytes = await generate_image_pollinations(enhanced_prompt)
         img_path = f"/tmp/generated_{m.from_user.id}.jpg"
@@ -162,7 +160,9 @@ async def handle_image_edit(m: Message, prompt: str, image_bytes: bytes):
 async def start(m: Message):
     await add_user(m.from_user.id)
     name = await get_bot_name(m.from_user.id)
-    await m.answer(f"سلام! خوش اومدی 🌱 من {name or 'دستیار باهوش سینا'} هستم.\nمن می‌تونم عکس بسازم، ادیت کنم، ویس بفرستم و قیمت‌ها رو بگم! چطوری؟")
+    # پیام استارت تغییر کرد به شخصیت سینا
+    display_name = name or "سینا"
+    await m.answer(f"سلام، من {display_name} هستم.\nچطوری؟ می‌تونم برات عکس بسازم، ادیت کنم، ویس بفرستم یا قیمت‌ها رو بگم. چیکار برات انجام بدم؟")
 
 @dp.message(Command("admin"))
 async def admin_panel(m: Message):
@@ -422,7 +422,6 @@ async def main():
     await site.start()
     await init_db()
     await set_commands(bot)
-    # drop_pending_updates=True مشکل Conflict (تداخل ربات‌ها) را حل می‌کند
     await dp.start_polling(bot, drop_pending_updates=True)
 
 if __name__ == "__main__":
