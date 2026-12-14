@@ -13,7 +13,7 @@ import edge_tts
 from pydub import AudioSegment
 import imageio_ffmpeg
 
-from db import init_db, save_msg, get_history, add_user, get_users_count, get_all_users, set_bot_name, get_bot_name, redis
+from db import init_db, save_msg, get_history, clear_history, add_user, get_users_count, get_all_users, set_bot_name, get_bot_name, redis
 from prompts import SYSTEM_PROMPT
 
 load_dotenv()
@@ -37,12 +37,16 @@ async def handle(request):
     return web.Response(text="Bot is running successfully!")
 
 async def set_commands(bot: Bot):
-    commands_default = [BotCommand(command="start", description="شروع مجدد ربات 🌱")]
+    commands_default = [
+        BotCommand(command="start", description="شروع مجدد ربات 🌱"),
+        BotCommand(command="reset", description="پاک کردن حافظه چت 🔄")
+    ]
     await bot.set_my_commands(commands=commands_default, scope=BotCommandScopeDefault())
     if ADMIN_ID != 0:
         try:
             commands_admin = [
                 BotCommand(command="start", description="شروع مجدد ربات 🌱"),
+                BotCommand(command="reset", description="پاک کردن حافظه چت 🔄"),
                 BotCommand(command="admin", description="👨‍💻 پنل مدیریت")
             ]
             await bot.set_my_commands(commands=commands_admin, scope=BotCommandScopeChat(chat_id=ADMIN_ID))
@@ -89,30 +93,24 @@ async def get_live_prices():
     cache.update({"usd": usd, "gold": gold, "btc": btc, "last_update": time.time()})
     return usd, gold, btc
 
-# ================= موتور قدرتمند ساخت عکس (Pollinations Flux) =================
 async def generate_image_pollinations(prompt: str) -> bytes:
     seed = random.randint(1, 999999)
     encoded_prompt = urllib.parse.quote(prompt)
     image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?nologo=true&model=flux&width=1024&height=1024&seed={seed}"
-    
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-    
     async with aiohttp.ClientSession(headers=headers) as session:
         for attempt in range(5):
             try:
                 async with session.get(image_url, timeout=90) as img_resp:
                     if img_resp.status == 200:
                         return await img_resp.read()
-                    else:
-                        print(f"Attempt {attempt+1} failed with status {img_resp.status}")
             except Exception as e:
                 print(f"Attempt {attempt+1} error: {e}")
             await asyncio.sleep(3)
-            
     raise Exception("سرور عکس‌ساز شلوغ است. لطفا دوباره تلاش کن.")
 
 async def handle_image_creation(m: Message, prompt: str):
-    await m.answer("⏳ در حال طراحی عکس (ممکن است تا ۱ دقیقه طول بکشد)...")
+    await m.answer("⏳ در حال طراحی عکس...")
     try:
         enhance_resp = await client.chat.completions.create(
             model="openai/gpt-oss-120b",
@@ -123,13 +121,11 @@ async def handle_image_creation(m: Message, prompt: str):
             temperature=0.4, max_tokens=100,
         )
         enhanced_prompt = enhance_resp.choices[0].message.content.strip().replace('"', '').replace("'", "")
-        
         img_bytes = await generate_image_pollinations(enhanced_prompt)
         img_path = f"/tmp/generated_{m.from_user.id}.jpg"
         with open(img_path, "wb") as f:
             f.write(img_bytes)
-            
-        await m.answer_photo(photo=FSInputFile(img_path), caption=f"🎨 **عکس ساخته شد:**\n{prompt}")
+        await m.answer_photo(photo=FSInputFile(img_path), caption=f"عکس ساخته شد:\n{prompt}")
     except Exception as e:
         await m.answer(f"خطا در ساخت عکس:\n{str(e)}")
 
@@ -145,22 +141,23 @@ async def handle_image_edit(m: Message, prompt: str, image_bytes: bytes):
             ]}], max_tokens=300,
         )
         new_prompt = resp.choices[0].message.content.strip().replace('"', '').replace("'", "")
-        
         img_bytes = await generate_image_pollinations(new_prompt)
         img_path = f"/tmp/edited_{m.from_user.id}.jpg"
         with open(img_path, "wb") as f:
             f.write(img_bytes)
-            
-        await m.answer_photo(photo=FSInputFile(img_path), caption=f"✨ **عکس با موفقیت ادیت شد:**\n{prompt}")
+        await m.answer_photo(photo=FSInputFile(img_path), caption=f"عکس ادیت شد:\n{prompt}")
     except Exception as e:
         await m.answer(f"خطا در ادیت عکس:\n{str(e)}")
 
-# ================= بخش‌های اصلی ربات =================
 @dp.message(F.text == "/start")
 async def start(m: Message):
     await add_user(m.from_user.id)
-    # متن استارت دقیقا طبق خواسته کاربر
     await m.answer("سلام من سینا هستم میتونی با من صحبت کنی")
+
+@dp.message(Command("reset"))
+async def reset_chat(m: Message):
+    await clear_history(m.from_user.id)
+    await m.answer("تاریخچه چت پاک شد. از نو شروع کنیم.")
 
 @dp.message(Command("admin"))
 async def admin_panel(m: Message):
@@ -173,19 +170,19 @@ async def admin_panel(m: Message):
         [InlineKeyboardButton(text=f"وضعیت ربات: {status_text}", callback_data="admin_toggle")],
         [InlineKeyboardButton(text="📊 آمار کاربران", callback_data="admin_stats")]
     ])
-    await m.answer("👨‍💻 **پنل مدیریت**\nیک گزینه رو انتخاب کن:", reply_markup=kb)
+    await m.answer("👨‍💻 پنل مدیریت\nیک گزینه رو انتخاب کن:", reply_markup=kb)
 
 @dp.callback_query(F.data == "admin_stats")
 async def admin_stats(call: CallbackQuery):
     count = await get_users_count()
-    await call.message.answer(f"📊 **آمار:**\n\nتعداد کل کاربران: {count} نفر")
+    await call.message.answer(f"📊 آمار:\n\nتعداد کل کاربران: {count} نفر")
 
 @dp.callback_query(F.data == "admin_toggle")
 async def admin_toggle(call: CallbackQuery):
     status = await redis.get("bot_status") or "active"
     new_status = "maintenance" if status == "active" else "active"
     await redis.set("bot_status", new_status)
-    await call.message.answer(f"وضعیت ربات به **{new_status}** تغییر کرد.")
+    await call.message.answer(f"وضعیت ربات به {new_status} تغییر کرد.")
 
 @dp.callback_query(F.data == "admin_broadcast")
 async def admin_broadcast(call: CallbackQuery, state: FSMContext):
@@ -216,7 +213,6 @@ async def handle_photo(m: Message):
             with open(file_path, "rb") as f:
                 image_bytes = f.read()
                 base64_image = base64.b64encode(image_bytes).decode('utf-8')
-            
             caption = m.caption or ""
             if caption and any(w in caption for w in ["ادیت", "تغییر", "درست"]):
                 await handle_image_edit(m, caption, image_bytes)
@@ -228,7 +224,7 @@ async def handle_photo(m: Message):
                     messages=[{"role": "user", "content": [
                         {"type": "text", "text": "این عکس رو به فارسی تحلیل کن. توش چیه؟"},
                         {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
-                    ]}], max_tokens=500,
+                    ]}], max_tokens=600,
                 )
                 await m.answer(resp.choices[0].message.content.strip())
         except Exception as e:
@@ -239,7 +235,6 @@ async def handle_text(m: Message, state: FSMContext):
     status = await redis.get("bot_status")
     if status == "maintenance" and m.from_user.id != ADMIN_ID:
         return await m.answer("🤖 ربات در حال بروزرسانیه.")
-        
     uid = m.from_user.id
     text = m.text
     
@@ -270,10 +265,8 @@ async def handle_text(m: Message, state: FSMContext):
             for word in ["عکس", "تصویر", "بساز", "بکش", "تولید", "برام", "خودت", "یه", "یک", "درست", "کن", "طراحی", "رسم"]:
                 prompt = prompt.replace(word, "")
             prompt = prompt.strip()
-            
             if not prompt:
                 return await m.answer("موضوع عکس رو هم بگو. مثلاً: «عکس گربه با لباس قرمز»")
-            
             await handle_image_creation(m, prompt)
         return
 
@@ -281,7 +274,6 @@ async def handle_text(m: Message, state: FSMContext):
 
 async def process_text(m: Message, text: str):
     uid = m.from_user.id
-
     async with ChatActionSender.typing(bot=bot, chat_id=m.chat.id):
         if "هوا" in text:
             words = text.replace("هوا", "").replace("چطوره", "").replace("؟", "").strip().split()
@@ -291,7 +283,7 @@ async def process_text(m: Message, text: str):
                     async with session.get(f"https://wttr.in/{city}?format=%C+%t+%w&lang=fa", timeout=5) as response:
                         if response.status == 200:
                             weather = await response.text()
-                            return await m.answer(f"🌤 **هوای {city}:**\n{weather}")
+                            return await m.answer(f"هوای {city}:\n{weather}")
             except: pass
             return await m.answer("نتونستم هوای این شهر رو پیدا کنم.")
 
@@ -301,7 +293,7 @@ async def process_text(m: Message, text: str):
             if "بیت" in clean_query and btc:
                 match = re.search(r'(\d+)\s*(?:تا\s*)?(?:بیت)', clean_query)
                 qty = float(match.group(1)) if match else 1.0
-                msg = f"💰 **قیمت {qty:g} بیت کوین:**\n{btc * qty:,.2f} دلار"
+                msg = f"قیمت {qty:g} بیت کوین:\n{btc * qty:,.2f} دلار"
                 if usd: msg += f"\n(معادل {btc * qty * usd:,.0f} تومان)"
                 return await m.answer(msg)
             if "طلا" in clean_query and gold:
@@ -310,15 +302,15 @@ async def process_text(m: Message, text: str):
                 if match or "گرم" in clean_query:
                     qty = float(match.group(1)) if match else 1.0
                     total_usd = gram_price * qty
-                    msg = f"🏆 **قیمت {qty:g} گرم طلا:**\n{total_usd:,.2f} دلار"
+                    msg = f"قیمت {qty:g} گرم طلا:\n{total_usd:,.2f} دلار"
                     if usd: msg += f"\n(معادل {total_usd * usd:,.0f} تومان)"
                     return await m.answer(msg)
                 else:
-                    msg = f"🏆 **قیمت انس طلا:**\n{gold:,.2f} دلار"
+                    msg = f"قیمت انس طلا:\n{gold:,.2f} دلار"
                     if usd: msg += f"\n(معادل {gold * usd:,.0f} تومان)"
                     return await m.answer(msg)
             if ("دلار" in clean_query or "تتر" in clean_query) and usd:
-                return await m.answer(f"💵 **قیمت دلار:**\n{usd:,.0f} تومان")
+                return await m.answer(f"قیمت دلار:\n{usd:,.0f} تومان")
 
         try:
             await save_msg(uid, "user", text)
@@ -331,34 +323,34 @@ async def process_text(m: Message, text: str):
         live_info = f"\n[اطلاعات لحظه‌ای: دلار={usd} تومان، انس طلا={gold} دلار، بیت‌کوین={btc} دلار]"
         
         combined_system = SYSTEM_PROMPT + name_instruction + live_info
-        messages = [{"role": "system", "content": combined_system}] + history
+        
+        # تکنیک قفل شخصیت بعد از تاریخچه برای جلوگیری از تقلید از پیام‌های قدیمی
+        messages = [{"role": "system", "content": combined_system}] + history + [
+            {"role": "system", "content": "یادآوری مهم: تو سینا هستی، آروم و خودی. دقیق به معنی جمله آخر کاربر فکر کن و کوتاه و طبیعی جواب بده. از قربونت زیاد، سوال تکراری، لحن جمع و توضیح دادن درباره خودت پرهیز کن."}
+        ]
 
         try:
             bot_msg = await m.answer("...Thinking")
-            
             stream = await client.chat.completions.create(
                 model="openai/gpt-oss-120b", 
                 messages=messages, 
-                temperature=0.7, 
-                max_tokens=300,
+                temperature=0.65, 
+                max_tokens=800, # افزایش طول جواب برای هوش و تحلیل عمیق‌تر
                 stream=True
             )
-            
             full_text = ""
             last_edit_time = time.time()
-            
             async for chunk in stream:
                 if chunk.choices[0].delta.content:
                     full_text += chunk.choices[0].delta.content
                     if time.time() - last_edit_time > 1.0:
                         try:
                             await bot_msg.edit_text(full_text + " ✍️")
-                        except Exception:
-                            pass
+                        except Exception: pass
                         last_edit_time = time.time()
             
             if not full_text.strip(): 
-                full_text = "متوجه نشدم، دوباره بپرس."
+                full_text = "متوجه نشدم، یه بار دیگه بگو."
                 
             name_match = re.search(r'\[SET_NAME:\s*(.*?)\]', full_text)
             if name_match:
@@ -366,7 +358,6 @@ async def process_text(m: Message, text: str):
                 full_text = re.sub(r'\[SET_NAME:.*?\]', '', full_text).strip()
 
             await bot_msg.edit_text(full_text)
-            
             try: await save_msg(uid, "assistant", full_text)
             except: pass
 
@@ -382,10 +373,9 @@ async def process_text(m: Message, text: str):
                         ogg_path = f"/tmp/voice_{uid}.ogg"
                         audio = AudioSegment.from_file(mp3_path, format="mp3")
                         audio.export(ogg_path, format="ogg", codec="libopus")
-                        await m.answer_voice(FSInputFile(ogg_path), caption="🎙 ویس درخواستی:")
+                        await m.answer_voice(FSInputFile(ogg_path), caption="ویس درخواستی:")
                         return
                     except Exception as e: print(f"TTS Error: {e}")
-
         except Exception as e:
             await m.answer(f"خطای هوش مصنوعی:\n{str(e)}")
 
@@ -394,7 +384,6 @@ async def handle_voice(m: Message):
     status = await redis.get("bot_status")
     if status == "maintenance" and m.from_user.id != ADMIN_ID:
         return await m.answer("🤖 ربات در حال بروزرسانیه.")
-        
     async with ChatActionSender.typing(bot=bot, chat_id=m.chat.id):
         try:
             file = await bot.get_file(m.voice.file_id)
@@ -405,7 +394,7 @@ async def handle_voice(m: Message):
                     file=(file_path, f.read()), model="whisper-large-v3-turbo",
                 )
             text = transcription.text
-            await m.answer(f"🎙 **متن ویس:**\n{text}")
+            await m.answer(f"متن ویس:\n{text}")
             await process_text(m, text)
         except Exception as e:
             await m.answer(f"خطا در پردازش ویس:\n{str(e)}")
